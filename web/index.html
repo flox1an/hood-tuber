@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en" class="{{mode}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hoodie Avatar · Studio</title>
+<style>{{css}}</style>
+
+<dialog id="cropDialog" aria-labelledby="cropTitle">
+  <header>
+    <div>
+      <h2 id="cropTitle">Light Sampling Crop</h2>
+      <p id="cropSource" class="muted"></p>
+    </div>
+    <button id="doneCrop" class="btn-primary">Done</button>
+  </header>
+  <div id="cropStage" hidden>
+    <canvas id="cropImage"></canvas>
+    <div id="square"><img id="ghost" alt="" draggable="false"></div>
+  </div>
+  <div class="crop-controls">
+    <label class="inline-range">
+      <span>Size</span>
+      <input id="cropSize" type="range" min="5" max="100">
+      <output id="cropPct" class="num"></output>
+    </label>
+    <label class="toggle-inline"><input id="showAvatar" type="checkbox" checked> Avatar overlay</label>
+    <label class="toggle-inline"><input id="showZones" type="checkbox" checked> 6 sample patches</label>
+  </div>
+  <label class="toggle-row" id="trackDialog">
+    <span>Follow avatar position from OBS</span>
+    <input type="checkbox" id="followDialog">
+  </label>
+  <p id="cropHelp" class="hint"></p>
+  <strong id="cropState" role="status" class="status-note"></strong>
+</dialog>
+
+<header class="mast">
+  <div class="brand">
+    <svg width="28" height="28" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+      <path d="M3 23C1 15 8 3 18 3s17 12 15 20L19 32h-2Z"/>
+      <rect x="7" y="13" width="9" height="9" rx="3"/>
+      <rect x="20" y="13" width="9" height="9" rx="3"/>
+      <path d="M16 16h4"/>
+    </svg>
+    <span>Hoodie Avatar</span>
+  </div>
+  <div class="links">
+    <button id="setup" class="btn-ghost">Setup Guide</button>
+    <a href="/avatar" target="_blank" rel="noopener" class="btn-link">Open Avatar ↗</a>
+  </div>
+</header>
+
+<main>
+  <div class="stage">
+    <section class="canvas-frame" aria-label="Avatar preview">
+      <canvas id="backdrop" hidden width="112" height="112"></canvas>
+      <canvas id="avatar" width="1120" height="1120"></canvas>
+      <div id="error" role="alert"></div>
+    </section>
+
+    <div class="status-strip" role="status" aria-live="polite">
+      <button type="button" class="pill" id="pillObs" data-jump="obs"><i class="dot"></i><span>OBS</span></button>
+      <button type="button" class="pill" id="pillAvatar" data-jump="obs"><i class="dot"></i><span>Avatar</span></button>
+      <button type="button" class="pill" id="pillMic" data-jump="mic"><i class="dot"></i><span>Mic</span></button>
+      <button type="button" class="pill" id="pillLight" data-jump="light"><i class="dot"></i><span>Light</span></button>
+    </div>
+
+    <div class="dock">
+      <a id="url" href="/avatar" target="_blank" rel="noopener"></a>
+      <button id="copy" class="btn-subtle">Copy URL</button>
+    </div>
+
+    <div class="save-bar">
+      <span id="saved">Connecting to server…</span>
+      <span id="problem" role="alert"></span>
+    </div>
+  </div>
+
+  <aside>
+    <div class="panel-head">
+      <h1 id="panelTitle">Studio</h1>
+      <p id="panelSubtitle" class="muted">Live controls synced automatically with OBS.</p>
+    </div>
+
+    <!-- Step navigation (shown in Setup Guide mode) -->
+    <nav id="stepNav" class="step-nav" hidden aria-label="Setup steps">
+      <button type="button" data-step="1"><span class="step-num">1</span><span>OBS</span></button>
+      <button type="button" data-step="2"><span class="step-num">2</span><span>Source</span></button>
+      <button type="button" data-step="3"><span class="step-num">3</span><span>Mic</span></button>
+      <button type="button" data-step="4"><span class="step-num">4</span><span>Light</span></button>
+      <button type="button" data-step="5"><span class="step-num">5</span><span>Finish</span></button>
+    </nav>
+
+    <!-- Studio tabs (shown in normal mode) -->
+    <nav id="tabs" class="tabs" aria-label="Studio sections">
+      <button type="button" data-tab="obs">OBS</button>
+      <button type="button" data-tab="mic">Mic</button>
+      <button type="button" data-tab="light">Light</button>
+      <button type="button" data-tab="motion">Motion</button>
+      <button type="button" data-tab="app">App</button>
+    </nav>
+
+    <!-- Wizard guidance banner (shown only during Setup Guide) -->
+    <div id="wizardIntro" class="guide-box" hidden>
+      <div id="step1Intro" class="step-intro">
+        <h2>Connect to OBS WebSocket</h2>
+        <p>Connecting lets Hoodie Avatar read your microphone level for lip-sync and sample your scene colors for ambient rim lighting — without needing a second audio track or virtual camera.</p>
+        <ol class="steps-list">
+          <li>In OBS, open <b>Tools → WebSocket Server Settings</b>.</li>
+          <li>Enable <b>WebSocket Server</b> and keep authentication turned on (port <b>4455</b>).</li>
+          <li>Click <b>Show Connect Info</b>, copy the password, and press <b>Apply</b>.</li>
+        </ol>
+      </div>
+      <div id="step2Intro" class="step-intro" hidden>
+        <h2>Add the Avatar to OBS</h2>
+        <p>OBS renders your avatar as a transparent Browser Source so it sits cleanly on top of your screen, game, or camera background.</p>
+        <ol class="steps-list">
+          <li>In OBS, go to <b>Sources → + → Browser</b> and name it <b>Avatar</b>.</li>
+          <li>Uncheck <b>Local file</b> and paste this URL:</li>
+        </ol>
+        <div class="dock compact">
+          <a id="url2" href="/avatar" target="_blank" rel="noopener"></a>
+          <button id="copy2" class="btn-subtle">Copy</button>
+        </div>
+        <ol class="steps-list" start="3">
+          <li>Set width and height to <b>1120 × 1120</b> (60 FPS recommended).</li>
+          <li>Place it above your background layer and drag it where you want it.</li>
+        </ol>
+        <div id="createSourceStep2" class="create-box" hidden>
+          <button type="button" id="createSourceBtn2" class="btn-primary full">Create Avatar Source in OBS</button>
+          <p class="hint" id="sourceFeedback2"></p>
+        </div>
+      </div>
+      <div id="step3Intro" class="step-intro" hidden>
+        <h2>Configure Microphone Lip-Sync</h2>
+        <p>Hoodie Avatar listens to the volume meter straight from the OBS mixer. Your voice stays in OBS — no duplicate audio is recorded or sent anywhere.</p>
+      </div>
+      <div id="step4Intro" class="step-intro" hidden>
+        <h2>Set Up Ambient Lighting</h2>
+        <p>Pick the background source behind your avatar so its hood, head, and sleeves reflect the real colors of your screen. Tip: put your backgrounds in a separate scene so the avatar never samples itself.</p>
+      </div>
+      <div id="step5Intro" class="step-intro" hidden>
+        <h2>Typing Motion &amp; Ready Check</h2>
+        <p>Choose how the hands animate and review your setup below. Everything auto-saves locally — you can tweak any setting anytime in the Studio.</p>
+        <ul id="summaryList" class="summary-list"></ul>
+      </div>
+    </div>
+
+    <!-- Section: OBS Connection -->
+    <div id="obsPanel" class="section-body">
+      <div class="status-banner">
+        <span id="online">OBS disconnected</span>
+        <span id="connections" class="muted">No avatar view open</span>
+      </div>
+
+      <div id="obsLogin">
+        <div class="field">
+          <label for="obsPort">WebSocket Port</label>
+          <input id="obsPort" type="number" min="1" max="65535" value="4455" required>
+          <p class="hint">Matches the port in OBS WebSocket Server Settings (default: 4455).</p>
+        </div>
+        <div class="field">
+          <label for="obsKey">WebSocket Password</label>
+          <input id="obsKey" type="password" autocomplete="off" placeholder="Password from Show Connect Info">
+          <p class="hint">Stored securely in your macOS Keychain after connecting once.</p>
+        </div>
+        <button id="connect" class="btn-primary full">Connect to OBS</button>
+      </div>
+
+      <div id="obsConnected" hidden>
+        <div class="field" id="avatarNameField">
+          <label for="avatarName">OBS Browser Source Name</label>
+          <input id="avatarName" maxlength="160" placeholder="Avatar">
+          <p class="hint">Used to automatically locate your avatar inside the active OBS scene for ambient lighting.</p>
+        </div>
+        <button type="button" id="createSourceBtn" class="btn-primary full">Create Avatar Source in OBS</button>
+        <p class="hint" id="sourceFeedback"></p>
+        <div class="btn-row">
+          <button id="refresh" class="btn-secondary">Refresh Sources</button>
+          <button id="disconnect" class="btn-secondary">Disconnect</button>
+        </div>
+      </div>
+
+      <button id="forget" class="btn-danger-ghost full" hidden>Forget Saved Password</button>
+    </div>
+
+    <!-- Section: Microphone -->
+    <div id="micPanel" class="section-body" hidden>
+      <div id="micOfflineNote" class="callout" hidden>
+        OBS is not connected yet. Connect in the <b>OBS</b> step to pick your real microphone — until then, the preview simulates speech.
+      </div>
+      <div class="field">
+        <label class="toggle-row" for="voiceEnabled">
+          <div>
+            <strong>Enable microphone lip-sync</strong>
+            <p class="hint">Opens and closes the avatar mouth from your voice volume.</p>
+          </div>
+          <input type="checkbox" id="voiceEnabled">
+        </label>
+      </div>
+      <div class="field">
+        <label for="mic">OBS Mixer Input</label>
+        <select id="mic"><option value="">Microphone off</option></select>
+        <p class="hint">Pick the same input whose meter moves in OBS when you speak (for example <code>Mic/Aux</code>).</p>
+      </div>
+      <div id="meterPanel" class="meter-card" hidden>
+        <div class="meter-head">
+          <span>Live input level</span>
+          <span id="micStatus" role="status" class="num">Waiting…</span>
+        </div>
+        <div class="meter-track">
+          <meter id="meter" min="-70" max="0" value="-70" aria-label="Microphone level"></meter>
+          <div id="gateBand" class="gate-band" aria-hidden="true"></div>
+          <div id="closeMarker" class="gate-marker close" aria-hidden="true"></div>
+          <div id="gateMarker" class="gate-marker open" aria-hidden="true"></div>
+        </div>
+        <div class="meter-legend">
+          <span>−70 dB</span>
+          <span>Dashed: close · Solid: open</span>
+          <span>0 dB</span>
+        </div>
+        <div class="field tight">
+          <label for="gate">Opening threshold <output id="gateValue" class="num">-45 dB</output></label>
+          <input id="gate" type="range" min="-65" max="-20" value="-45">
+          <p class="hint">Start at <b>-45 dB</b>. Raise it (e.g. -38 dB) if background noise opens the mouth. Lower it (e.g. -50 dB) if quiet syllables are missed. A 4 dB lower closing threshold prevents flicker.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section: Ambient Lighting -->
+    <div id="lightPanel" class="section-body" hidden>
+      <div class="field" id="obsSourceField">
+        <label for="obsSource">OBS Background Source</label>
+        <select aria-label="OBS background source" id="obsSource">
+          <option value="">No OBS background</option>
+        </select>
+        <div id="sceneWarning" class="callout" hidden>
+          <b>Feedback loop detected:</b> The selected background source is the same scene that contains your Avatar. Move your backgrounds into a separate scene so the avatar does not sample its own light.
+        </div>
+        <p class="hint">The active program scene or source behind the avatar. Small thumbnails are sampled in memory only — nothing is saved to disk.</p>
+      </div>
+
+      <div class="field">
+        <label>Or test with a browser source</label>
+        <div class="btn-grid">
+          <button id="demo" class="btn-secondary">Demo</button>
+          <button id="share" class="btn-secondary">Screen</button>
+          <button id="pick" class="btn-secondary">Video</button>
+          <button id="off" class="btn-secondary">Off</button>
+        </div>
+        <input hidden type="file" id="file" accept="video/*">
+        <p class="hint">Active: <strong id="status">Original lighting</strong>. Demo, Screen, and Video only run while this Studio tab stays open.</p>
+      </div>
+
+      <div id="lightTools" hidden>
+        <button id="cropButton" class="btn-primary full">Inspect &amp; Adjust Light Crop</button>
+      </div>
+
+      <div class="field">
+        <label for="intensity">Lighting intensity <output id="intensityValue" class="num">90%</output></label>
+        <input id="intensity" type="range" min="0" max="100" value="90">
+        <p class="hint">Controls how strongly sampled scene colors blend over the original blue and orange rim lights.</p>
+      </div>
+
+      <div id="ratePanel" class="field" hidden>
+        <label for="lightHz">OBS update rate <output id="rateValue" class="num">15 Hz</output></label>
+        <input id="lightHz" type="range" min="3" max="30" step="1" value="15">
+        <p class="hint"><span id="actualHz" class="num">Measuring…</span> · Lower values (5–10 Hz) save CPU; 15 Hz is balanced for most streams.</p>
+      </div>
+
+      <div id="region" class="field" hidden>
+        <div id="tracking">
+          <label class="toggle-row" for="follow">
+            <div>
+              <strong>Follow avatar position from OBS</strong>
+              <p class="hint" id="trackInfo">Automatic tracking</p>
+            </div>
+            <input type="checkbox" id="follow">
+          </label>
+        </div>
+        <div id="manualRegion" class="sub-sliders">
+          <label for="posX">Horizontal position <output id="posXValue" class="num">100%</output></label>
+          <input type="range" id="posX" min="0" max="100" value="100">
+          <label for="posY">Vertical position <output id="posYValue" class="num">100%</output></label>
+          <input type="range" id="posY" min="0" max="100" value="100">
+          <label for="size">Crop size <output id="sizeValue" class="num">40%</output></label>
+          <input type="range" min="5" max="100" id="size" value="40">
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="toggle-row" for="send">
+          <div>
+            <strong id="linkLabel">Send light to OBS</strong>
+            <p class="hint">Pushes sampled lighting colors live to the Avatar Browser Source.</p>
+          </div>
+          <input type="checkbox" id="send">
+        </label>
+      </div>
+    </div>
+
+    <!-- Section: Motion & Typing -->
+    <div id="motionPanel" class="section-body" hidden>
+      <div class="field">
+        <label for="modelSelect">Character model</label>
+        <div class="model-row">
+          <select id="modelSelect"><option value="default">Default (Hoodie v2)</option></select>
+          <button type="button" id="uploadModelBtn" class="btn-secondary">Upload PNG</button>
+          <button type="button" id="refreshModelsBtn" class="btn-subtle" title="Rescan models folder">↻</button>
+        </div>
+        <input hidden type="file" id="modelFile" accept="image/png">
+        <p class="hint" id="modelStatus">Add custom transparent PNGs here or drop them in <code>~/Library/Application Support/Hoodie Avatar/models/</code>.</p>
+      </div>
+
+      <div class="field">
+        <label for="typing">Typing animation mode</label>
+        <select id="typing">
+          <option value="demo">Auto-simulate typing</option>
+          <option value="keys">Mac · real keyboard activity</option>
+          <option value="off">Off</option>
+        </select>
+        <p class="hint" id="keyInfo">Checks only whether a key was pressed recently. No characters, keycodes, or window names are ever read.</p>
+      </div>
+
+      <div class="btn-row" id="motionActions">
+        <button id="pause" class="btn-primary">Pause</button>
+        <button id="all" class="btn-secondary">All Auto</button>
+        <button id="reset" class="btn-secondary">Zero</button>
+      </div>
+
+      <div id="controls" class="sliders-list"></div>
+      <p class="hint">Drag any slider to pose manually. Turn <b>Auto</b> back on to resume procedural animation. Without an OBS mic selected, only this preview simulates speech.</p>
+    </div>
+
+    <!-- Section: App Settings -->
+    <div id="appPanel" class="section-body" hidden>
+      <div class="field">
+        <label class="toggle-row" for="startup">
+          <div>
+            <strong>Launch at login</strong>
+            <p class="hint">Runs quietly in your macOS menu bar after signing in. Click the glasses icon anytime to open Studio or quit.</p>
+          </div>
+          <input type="checkbox" id="startup">
+        </label>
+      </div>
+      <div class="field">
+        <button id="restartGuide" class="btn-secondary full">Run Setup Guide Again</button>
+      </div>
+      <div class="info-group">
+        <h3>Local Data &amp; Privacy</h3>
+        <p class="hint">Settings are saved to <code>~/Library/Application Support/Hoodie Avatar/settings.json</code>.</p>
+        <p class="hint">Your OBS WebSocket password lives in the macOS Keychain under <code>local.hoodie-avatar.obs</code>.</p>
+        <p class="hint">Keyboard activity checks only elapsed time since the last keypress. No keystrokes, screenshots, or audio are ever stored.</p>
+      </div>
+      <p class="version-note">Hoodie Avatar 1.0.0 · Self-contained Rust app · macOS</p>
+    </div>
+
+    <!-- Wizard footer navigation -->
+    <nav id="walk" class="walk-nav" hidden>
+      <button type="button" id="back" class="btn-secondary">Back</button>
+      <button type="button" id="skip" class="btn-ghost">Skip</button>
+      <button type="button" id="next" class="btn-primary">Next →</button>
+    </nav>
+  </aside>
+</main>
+
+<script>{{renderer}}</script>
+<script>{{studio}}</script>
+</html>

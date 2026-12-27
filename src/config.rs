@@ -24,6 +24,7 @@ pub fn defaults() -> Value {
         "running": true,
         "follow": true,
         "lightHz": 15,
+        "lightSmooth": 35,
         "onboarded": false,
         "avatarName": "Avatar",
         "voiceEnabled": true,

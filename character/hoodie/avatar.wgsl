@@ -41,6 +41,22 @@ fn illumination(i: i32, y: f32) -> vec3<f32> {
     return mix(mix(c0, c1, smoothstep(0.15, 0.45, y)), c2, smoothstep(0.45, 0.75, y));
 }
 
+// Distance to the segment a-b.
+fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let d = b - a;
+    return length(p - a - d * clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0));
+}
+
+// The painted warm highlight on the right front brim of the hood. It runs inside the
+// outline, where the rim light does not reach.
+fn brim_distance(p: vec2<f32>) -> f32 {
+    let upper = min(segment(p, vec2<f32>(826.0, 284.0), vec2<f32>(868.0, 317.0)),
+                    segment(p, vec2<f32>(868.0, 317.0), vec2<f32>(927.0, 366.0)));
+    let lower = min(segment(p, vec2<f32>(927.0, 366.0), vec2<f32>(978.0, 421.0)),
+                    segment(p, vec2<f32>(978.0, 421.0), vec2<f32>(1010.0, 478.0)));
+    return min(min(upper, lower), segment(p, vec2<f32>(1010.0, 478.0), vec2<f32>(1024.0, 530.0)));
+}
+
 fn sample_art(p: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(art_tex));
     if (p.x < 0.0 || p.y < 0.0 || p.x >= size.x || p.y >= size.y) {
@@ -149,17 +165,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (lighting > 0.001 && color.a > 0.01) {
         let dist = textureSampleLevel(rim_tex, samp, q / 1254.0, 0.0).r * 85.0;
         let fabric = 1.0 - smoothstep(941.0, 959.0, q.y) * band(q.x - 627.0, 274.0, 314.0);
-        let edge = exp(-dist / 24.0) * fabric;
+        let base = color.rgb / color.a;
+        let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
+        // Only the bright pixels near the line, so the dark fabric around it stays.
+        let brim = (1.0 - smoothstep(9.0, 17.0, brim_distance(q))) * smoothstep(0.24, 0.42, luma);
+        let edge = max(exp(-dist / 24.0) * fabric, 0.6 * brim);
         let light = mix(illumination(0, in.uv.y), illumination(3, in.uv.y), smoothstep(0.43, 0.57, in.uv.x));
         let peak = max(light.r, max(light.g, light.b));
         let dye = mix(vec3<f32>(1.0), light / max(0.01, peak), 0.91);
-        let base = color.rgb / color.a;
-        let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
         let inner_limit = 312.0 + 218.0 * (1.0 - smoothstep(170.0, 465.0, q.y)) + 65.0 * smoothstep(775.0, 865.0, q.y);
         let cloth = (1.0 - smoothstep(inner_limit - 24.0, inner_limit, q.x)) * fabric;
         let blue_fold = cloth * smoothstep(0.055, 0.175, base.b - base.r) * smoothstep(0.007, 0.065, base.g - base.r);
         let glasses = band(q.x - 627.0, 304.0, 322.0) * band(q.y - 658.0, 105.0, 126.0);
-        let mask = max(blue_fold, smoothstep(0.03, 0.54, edge)) * (1.0 - glasses);
+        let mask = max(max(blue_fold, brim), smoothstep(0.03, 0.54, edge)) * (1.0 - glasses);
         var lit = luma * (0.37 + 0.85 * peak) * dye + edge * light * 0.49;
         lit += vec3<f32>(0.28) * smoothstep(0.69, 1.0, luma) * peak;
         color = vec4<f32>(mix(color.rgb, min(lit, vec3<f32>(1.0)) * color.a, lighting * mask), color.a);

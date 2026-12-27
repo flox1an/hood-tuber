@@ -934,6 +934,14 @@ impl HoodTuberApp {
             {
                 self.patch(json!({"lightHz": hz}));
             }
+            let mut smooth = cfg["lightSmooth"].as_i64().unwrap_or(35) as i32;
+            if ui
+                .add(egui::Slider::new(&mut smooth, 0..=100).text("Color smoothing"))
+                .on_hover_text("Higher values fade between colors more slowly and flicker less.")
+                .changed()
+            {
+                self.patch(json!({"lightSmooth": smooth}));
+            }
         });
 
         widgets::section_card(ui, Some("POSITION & OUTPUT"), |ui| {
@@ -1324,6 +1332,9 @@ fn spawn_render_thread(
             loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
             let mut hotkey_at = Instant::now();
             let mut lights = [0.0f32; 19];
+            // What the avatar shows; follows `lights` softly so that changing scenes do not flicker.
+            let mut shown_lights = [0.0f32; 19];
+            let mut light_time = light_time_constant(&shared.get());
             let mut mouth_goal = 0.0f32;
             let mut gate = shared.get()["gate"].as_f64().unwrap_or(-45.0) as f32;
             let mut typing_active = false;
@@ -1387,6 +1398,7 @@ fn spawn_render_thread(
                             }
                             "settings" => {
                                 anim_cfg = AnimSettings::from_value(&v);
+                                light_time = light_time_constant(&v);
                                 gate = v["gate"].as_f64().unwrap_or(-45.0) as f32;
                             }
                             _ => {}
@@ -1394,6 +1406,7 @@ fn spawn_render_thread(
                         Err(TryRecvError::Lagged(_)) => {
                             let cfg = shared.get();
                             anim_cfg = AnimSettings::from_value(&cfg);
+                            light_time = light_time_constant(&cfg);
                             gate = cfg["gate"].as_f64().unwrap_or(-45.0) as f32;
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -1478,11 +1491,19 @@ fn spawn_render_thread(
                     if listening && mouth > 0.0 && pose.mouth > 0.0 {
                         pose.form = bridge.voice.form() * (pose.mouth * 4.0).min(1.0);
                     }
+                    let blend = if light_time > 0.0 {
+                        1.0 - (-dt / light_time).exp()
+                    } else {
+                        1.0
+                    };
+                    for (shown, target) in shown_lights.iter_mut().zip(&lights) {
+                        *shown += (target - *shown) * blend;
+                    }
                     let ambient = res.scene.manifest.ambient;
                     let mut uniforms = AvatarUniforms::from_state(
                         pose,
                         &rig,
-                        if ambient { &lights } else { &[0.0; 19] },
+                        if ambient { &shown_lights } else { &[0.0; 19] },
                     );
                     // Runs the package's springs; without it layers and hair stay rigid.
                     res.scene.apply(
@@ -1507,6 +1528,11 @@ fn spawn_render_thread(
                 }
             }
         });
+}
+
+/// Seconds in which the shown light covers about two thirds of a color change.
+fn light_time_constant(cfg: &Value) -> f32 {
+    cfg["lightSmooth"].as_f64().unwrap_or(35.0) as f32 / 100.0
 }
 
 fn load_model_bundle(shared: &Shared, model: &str) -> (std::path::PathBuf, Value) {

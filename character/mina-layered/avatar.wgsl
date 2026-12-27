@@ -1,0 +1,359 @@
+struct Uniforms {
+    lights: array<vec4<f32>, 6>,
+    skin_lighting: vec4<f32>,
+    motion0: vec4<f32>,
+    motion1: vec4<f32>,
+    taps_eye: vec4<f32>,
+    eyes_lr: vec4<f32>,
+    lip_neck: vec4<f32>,
+    extra: vec4<f32>,
+    hair: vec4<f32>,
+    body: vec4<f32>,
+};
+
+var<push_constant> u: Uniforms;
+@group(0) @binding(0) var art_tex: texture_2d<f32>;
+@group(0) @binding(1) var rim_tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    let x = select(0.0, 2.0, vid == 1u);
+    let y = select(0.0, 2.0, vid == 2u);
+    let a = vec2<f32>(x, y);
+    var out: VsOut;
+    out.uv = vec2<f32>(a.x, 1.0 - a.y);
+    out.pos = vec4<f32>(2.0 * a - 1.0, 0.0, 1.0);
+    return out;
+}
+
+fn band(x: f32, inner: f32, outer: f32) -> f32 {
+    return 1.0 - smoothstep(inner, outer, abs(x));
+}
+
+// Scene colors on one side: top, middle, bottom of the OBS picture.
+fn illumination(i: i32, y: f32) -> vec3<f32> {
+    let c0 = u.lights[i].rgb;
+    let c1 = u.lights[i + 1].rgb;
+    let c2 = u.lights[i + 2].rgb;
+    return mix(mix(c0, c1, smoothstep(0.15, 0.45, y)), c2, smoothstep(0.45, 0.75, y));
+}
+
+// Ambient backlight for a very bright character. Adding light to white hair is
+// invisible, so the scene color is multiplied in (a gel on a lamp) and its hue
+// is exaggerated, because averaged screen colors are muted. No painted
+// highlights or normals are needed, only the distance to the figure outline.
+fn ambient_light(c: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
+    let lighting = u.skin_lighting.w;
+    if lighting <= 0.001 || c.a <= 0.01 {
+        return c;
+    }
+    let dist = textureSampleLevel(rim_tex, samp, p/1254.0, 0.0).r*85.0;
+    let at = (p-vec2<f32>(627.0,554.0))/1400.0+0.5;
+    let light = mix(illumination(0, at.y), illumination(3, at.y), smoothstep(0.35, 0.65, at.x));
+    let peak = max(light.r, max(light.g, light.b));
+    let hue = light/max(0.01, peak);
+    let dye = clamp(vec3<f32>(1.0)-(vec3<f32>(1.0)-hue)*1.0, vec3<f32>(0.25), vec3<f32>(1.0));
+    let base = c.rgb/c.a;
+    let edge = exp(-dist/12.0);
+    // A dim scene darkens the edge a little, a bright one lets it glow.
+    var rim = base*dye*(0.72+0.45*peak);
+    rim += light*edge*edge*0.2;
+    var rgb = mix(base, min(rim, vec3<f32>(1.0)), lighting*0.6*smoothstep(0.03, 0.75, edge));
+    // Towards the sides the whole figure picks up the color, the face stays natural.
+    let side = smoothstep(0.06, 0.34, abs(at.x-0.5));
+    rgb *= mix(vec3<f32>(1.0), dye*(0.8+0.3*peak), lighting*(0.03+0.09*side));
+    return vec4<f32>(min(rgb, vec3<f32>(1.0))*c.a, c.a);
+}
+
+fn sample_art(p:vec2<f32>) -> vec4<f32> {
+    let c = textureSampleLevel(art_tex,samp,p/1254.0,0.0);
+    let inside = all(p>=vec2<f32>(0.0)) && all(p<vec2<f32>(1254.0));
+    return ambient_light(select(vec4<f32>(0.0),c,inside), p);
+}
+
+// Mina. placement.params.x selects the part:
+// 1 back hair, 2 torso, 12 hips, 3 arms, 4 skull, 9 scalp hair, 5 front strand, 7 earrings, 8 pendant, 11 brows.
+// outputs: u.hair = chest x, chest roll, chest turn, hip x; u.body = hip roll, hip turn, arm L, arm R (art px / 0..1).
+fn turn_about(p: vec2<f32>, pivot: vec2<f32>, angle: f32) -> vec2<f32> {
+    let r = p - pivot;
+    return pivot + vec2<f32>(cos(angle)*r.x - sin(angle)*r.y, sin(angle)*r.x + cos(angle)*r.y);
+}
+
+// Swing of one arm about its shoulder, shared by the arm and the hand on it.
+fn arm_motion(p0: vec2<f32>, hand: f32, lift: f32, shoulders: f32, breath: f32) -> vec2<f32> {
+    var p = p0;
+    let x = abs(p.x - 627.0);
+    let y = p.y;
+    let arm = select(u.body.z,u.body.w,hand>0.0);
+    let w = smoothstep(500.0,720.0,y);
+    p.y -= hand*u.hair.y*0.95*smoothstep(400.0,480.0,y);
+    let pivot = vec2<f32>(627.0+hand*145.0,490.0);
+    p.y += lift*smoothstep(700.0,900.0,y)*30.0 + shoulders*7.0*shoulder_lift(x,y);
+    p = turn_about(p, pivot, hand*w*(0.045*arm + 0.004*breath + 0.05*lift));
+    // Elbow: forearm and sleeve come a few degrees inwards and, foreshortened, up.
+    let e = clamp(u.extra.y, -1.0, 1.0);
+    let bend = clamp(0.35*abs(e) + 0.65*max(-hand*e, 0.0) + 0.25*lift, 0.0, 1.0);
+    let elbow = vec2<f32>(627.0+hand*228.0,775.0);
+    let fw = smoothstep(715.0,865.0,p.y);
+    p = turn_about(p, elbow, -hand*0.085*bend*fw);
+    p.y = mix(p.y, elbow.y + (p.y-elbow.y)*(1.0+0.06*bend), fw*step(elbow.y,p.y));
+    return p;
+}
+
+// Long hair keeps hanging while the head rolls: only the lower part counter-turns.
+fn hang(p: vec2<f32>, neck: vec2<f32>) -> vec2<f32> {
+    return turn_about(p, neck, -0.075*u.extra.z*smoothstep(400.0,720.0,p.y));
+}
+
+fn shoulder_lift(x: f32, y: f32) -> f32 {
+    return band(x-145.0,45.0,100.0)*(1.0-smoothstep(540.0,760.0,y));
+}
+
+// One continuous spine bend: shoulders above the waist, hips below, so the two can
+// move against each other without opening a seam. The torso layer and its children
+// already carry chest x as a transform, the hips layer does not.
+fn posture(p0: vec2<f32>, has_chest_x: bool) -> vec2<f32> {
+    let y = p0.y;
+    let dx = p0.x - 627.0;
+    let t = smoothstep(720.0, 915.0, y);
+    let chest_base = u.hair.x + 0.6*u.hair.z;
+    let inherited = select(0.0, chest_base, has_chest_x);
+
+    // Hips, shorts and thighs are one rigid piece, so the denim never bends: it leans
+    // about a point below the picture and tips very slightly around its own middle.
+    let lean = (u.hair.w + 0.6*u.body.y)/470.0;
+    var h = turn_about(p0, vec2<f32>(627.0,1400.0), -lean);
+    h = turn_about(h, vec2<f32>(627.0,1010.0), -u.body.x/420.0);
+    h.x += inherited;
+
+    // Ribcage and shoulders. Only the soft belly in between blends the two.
+    var c = p0;
+    let chest_turn = u.hair.z*smoothstep(420.0, 560.0, y);
+    let ac = clamp(dx/170.0, -1.0, 1.0);
+    c.x -= chest_base - inherited + chest_turn*(1.0 - ac*ac);
+    c.y -= u.hair.y*smoothstep(400.0, 480.0, y)*clamp(dx/150.0, -1.2, 1.2);
+    return mix(c, h, t);
+}
+
+// Thin, soft shadow of the trunk on whatever lies beside it. It is measured from the torso
+// outline, not painted into the arm, so it stays with the body while the arm moves.
+// The two arrays are the half widths of torso.png every 16 art px from y 544:
+// measure them again if the torso cut changes.
+fn body_shadow(q: vec2<f32>) -> f32 {
+    var left = array<f32, 17>(133.0, 140.0, 150.0, 157.0, 162.0, 166.0, 167.0, 166.0, 161.0, 153.0, 141.0, 136.0, 132.0, 129.0, 124.0, 120.0, 119.0);
+    var right = array<f32, 17>(133.0, 139.0, 149.0, 156.0, 161.0, 164.0, 166.0, 164.0, 160.0, 153.0, 140.0, 134.0, 131.0, 127.0, 122.0, 119.0, 117.0);
+    let at = clamp((q.y - 10.0 - 544.0)/16.0, 0.0, 16.0 - 0.001);
+    let i = i32(at);
+    let f = at - f32(i);
+    let edge = select(mix(left[i], left[i+1], f), mix(right[i], right[i+1], f), q.x > 627.0);
+    let d = abs(q.x - 627.0) - edge;
+    return (1.0 - smoothstep(3.0, 19.0, d))*smoothstep(550.0, 650.0, q.y)*(1.0 - smoothstep(760.0, 800.0, q.y));
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let kind = i32(placement.params.x + 0.5);
+    let head = select(u.motion0.x, placement.signals.x, kind == 2);
+    let nod = select(u.motion0.y, placement.signals.y, kind == 4);
+    let turn = u.motion0.z;
+    let contact = u.motion0.w;
+    let blink = u.motion1.x;
+    let mouth = clamp(u.motion1.y,0.0,1.0);
+    let breath = u.motion1.z;
+    let neck = u.lip_neck.zw;
+    let s = placement.signals;
+    var p = (in.uv-0.5)*1400.0+vec2<f32>(627.0,554.0);
+    let dx = p.x-neck.x;
+    let side = select(-1.0,1.0,dx>0.0);
+    let x = abs(dx);
+    let y = p.y;
+
+    if kind == 1 || kind == 10 {
+        // Left, right and middle back hair move by the same amount at the same height:
+        // still behind the head, then trailing softly and evenly towards the tips.
+        let w = smoothstep(420.0,900.0,p.y);
+        let trail = mix(s.x,s.z,w);
+        p = hang(p, neck);
+        p.x -= w*(3.3*trail + 1.2*s.w);
+        p.y -= 1.5*breath*w;
+        return sample_art(p);
+    }
+    if kind == 13 {
+        p = posture(p, true);
+        return sample_art(p);
+    }
+    if kind == 2 || kind == 12 {
+        if kind == 2 {
+            let chest = band(y-640.0,45.0,120.0)*band(dx,110.0,185.0);
+            p.y += chest*1.8*breath;
+            // Shoulders rise and sink on their own.
+            p.y += s.y*7.0*shoulder_lift(x,y);
+            // The neck leans a few pixels towards the head.
+            p.x -= 2.5*head*(1.0-smoothstep(390.0,445.0,y))*band(dx,45.0,75.0);
+        }
+        p = posture(p, kind == 2);
+        // The thighs continue below the art, so a hop never shows their end.
+        p.y = min(p.y, 1251.5);
+        return sample_art(p);
+    }
+    if kind == 3 {
+        // One layer per arm (params.y: -1 left, 1 right).
+        let shade = body_shadow(posture(p, true));
+        p = arm_motion(p, placement.params.y, s.x, s.y, breath);
+        let c = sample_art(p);
+        return vec4<f32>(c.rgb*mix(vec3<f32>(1.0), vec3<f32>(0.78,0.63,0.63), shade), c.a);
+    }
+    if kind == 6 {
+        // The hand is one rigid piece: it rides on the wrist (no squash, no size change) and only
+        // tips in the picture plane, fingers outwards and up.
+        let hand = placement.params.y;
+        let wrist = vec2<f32>(627.0+hand*327.0,1084.0);
+        let a = arm_motion(wrist, hand, s.z, s.w, breath);
+        let b = arm_motion(wrist+vec2<f32>(0.0,40.0), hand, s.z, s.w, breath);
+        let ride = atan2(b.y-a.y, b.x-a.x) - 1.5707963;
+        p = turn_about(p - wrist + a, a, ride);
+        let tip = clamp(0.07*s.x + 0.24*s.y + 0.10*s.z, -0.05, 0.30);
+        p = turn_about(p, a, hand*tip);
+        return sample_art(p);
+    }
+    if kind == 4 || kind == 9 {
+        let cap = kind == 9;
+        let yaw = select(s.z, s.x, cap);
+        let across = clamp((p.x-neck.x)/select(120.0,150.0,cap),-1.0,1.0);
+        let chin = 1.0-smoothstep(370.0,440.0,p.y);
+        p.x -= yaw*select(17.0,22.0,cap)*(1.0-across*across)*chin;
+        if cap {
+            p.x -= 3.2*s.y*smoothstep(250.0,440.0,p.y);
+            return sample_art(p);
+        }
+    }
+    if kind == 11 {
+        let mood = s.x;
+        let inner = 1.0-smoothstep(28.0,75.0,abs(p.x-neck.x));
+        let across = clamp((p.x-neck.x)/120.0,-1.0,1.0);
+        let turned = s.y*17.0*(1.0-across*across) + u.motion0.x*3.5;
+        let down = max(-mood,0.0);
+        let shut = step(neck.x,p.x)*s.z*blink;
+        p.y += max(mood,0.0)*(6.5 + 1.5*inner) - down*(10.0*inner - 3.0) - u.motion0.y - s.w*5.0 - shut*5.0;
+        p.x += side*down*3.0 - turned;
+        return sample_art(p);
+    }
+    if kind == 5 {
+        p = posture(p, true);
+        p = hang(p, neck);
+        let w = smoothstep(370.0,700.0,p.y);
+        p.x -= w*w*((s.x - s.y)*8.0 + s.x*5.0 + 3.5*s.z);
+        p.y -= w*w*abs(s.x - s.y)*0.6;
+        return sample_art(p);
+    }
+    if kind == 7 {
+        let right = p.x > 627.0;
+        let pivot = select(vec2<f32>(538.0,314.0),vec2<f32>(720.0,310.0),right);
+        // The stud follows exactly what the skull shader does to the ear at this spot.
+        let across = clamp((pivot.x-neck.x)/120.0,-1.0,1.0);
+        let near_face = band(pivot.x-neck.x,75.0,135.0)*band(pivot.y-290.0,58.0,120.0);
+        p.x -= s.z*17.0*(1.0-across*across) + near_face*u.motion0.x*3.5;
+        p.y -= near_face*u.motion0.y;
+        // Two joints: the chain hangs from the stud however the head is tilted,
+        // the ring hangs from the chain and swings on its own, a little later.
+        p = turn_about(p, pivot, 0.01745*s.y + s.x);
+        if !right {
+            return sample_art(p);
+        }
+        let joint = vec2<f32>(720.0,323.0);
+        let q = turn_about(p, joint, s.w - s.x);
+        var top = vec4<f32>(0.0);
+        if p.y < joint.y + 1.0 {
+            top = sample_art(p);
+        }
+        var ring = vec4<f32>(0.0);
+        if q.y >= joint.y - 2.0 {
+            ring = sample_art(q);
+        }
+        return top + ring*(1.0 - top.a);
+    }
+    if kind == 8 {
+        p = posture(p, true);
+        let pivot = vec2<f32>(627.0,425.0);
+        p = turn_about(p, pivot, clamp(0.1*s.x,-0.08,0.08)*smoothstep(10.0,80.0,p.y-pivot.y));
+        return sample_art(p);
+    }
+    // Skull: face features turn inside the head outline.
+    let face = band(p.x-neck.x,75.0,135.0)*band(p.y-290.0,58.0,120.0);
+    p.x -= face*u.motion0.x*3.5;
+    p.y -= face*(nod*1.0 + s.y*5.0);
+
+    let loud = smoothstep(0.65,0.96,mouth);
+    let rel = p-u.lip_neck.xy;
+    let form = u.extra.w;
+    let round_lips = max(-form,0.0);
+    let spread = max(form,0.0);
+    let near = band(rel.y,10.0,34.0)*band(rel.x,28.0,60.0);
+    let widen = (1.0+0.38*loud*near)*(1.0+(0.3*spread-0.38*round_lips)*near);
+    let lip = rel.x/(u.taps_eye.w*widen);
+    let arch = max(0.0,1.0-lip*lip);
+    let shape = mix(arch,sqrt(arch),0.45*round_lips);
+    let line = u.lip_neck.y+u.extra.x*shape;
+    let delta = p.y-line;
+    let gap = mouth*mix(shape,shape*(1.0+0.38*lip*lip),loud)*(1.0+0.35*round_lips-0.35*spread);
+    let top = -(3.0+3.0*loud)*gap;
+    // The jaw runs up in a V from the chin: the opening and the lip stay clear of it,
+    // and nothing from the jaw line on moves.
+    let jaw = 388.0-0.52*abs(rel.x)-line;
+    let bottom = min((11.0+8.0*loud)*gap,max(jaw-13.0,0.0));
+    var q = p;
+    // Widening the mouth must not drag the jaw outline sideways either.
+    q.x = u.lip_neck.x+rel.x/mix(1.0,widen,smoothstep(0.0,12.0,388.0-0.52*abs(rel.x)-p.y));
+    // The full lower lip travels with the opening as one piece. The skin under it takes up
+    // the travel and everything from the chin line on stays exactly where it is drawn.
+    if delta>0.0 {
+        let lip_end = bottom+8.0;
+        let chin_line = max(jaw,lip_end+1.0);
+        var drawn = delta;
+        if delta<lip_end {
+            drawn = mix(delta,delta-bottom,smoothstep(0.0,max(bottom,0.001),delta));
+        } else if delta<chin_line {
+            drawn = mix(8.0,chin_line,(delta-lip_end)/(chin_line-lip_end));
+        }
+        q.y = line+drawn+(p.y-line-delta);
+    } else {
+        q.y -= top*band(delta,8.0-top,42.0);
+    }
+    var c = sample_art(q);
+    if gap>0.001 {
+        let opening = smoothstep(top-0.8,top+0.4,delta)*(1.0-smoothstep(bottom-0.4,bottom+0.8,delta));
+        let tongue = bottom-(5.0+3.0*loud)*gap*band(lip,0.2,0.87);
+        var inside = mix(vec3<f32>(0.27,0.07,0.09),vec3<f32>(0.86,0.45,0.45),smoothstep(tongue-0.9,tongue+0.9,delta));
+        let teeth = top+(2.3+2.3*loud)*gap;
+        inside = mix(inside,vec3<f32>(0.97,0.92,0.89),smoothstep(0.45,0.9,mouth)*(1.0-smoothstep(teeth-0.4,teeth+0.4,delta)));
+        let edge = smoothstep(0.0,1.2,min(delta-top,bottom-delta));
+        inside = mix(vec3<f32>(0.38,0.14,0.13),inside,edge);
+        c = vec4<f32>(mix(c.rgb,inside*c.a,opening*smoothstep(0.0,0.08,gap)),c.a);
+    }
+    let center = select(u.eyes_lr.xy,u.eyes_lr.zw,p.x>neck.x);
+    // Painted eyelids lie over the eyes: half closed, then closed.
+    if kind==4 && placement.params.y>0.5 {
+        let closing = select(blink,0.0,s.w>0.5 && p.x<neck.x);
+        let start = select(0.18,0.62,placement.params.y>1.5);
+        return c*smoothstep(start,start+0.1,closing);
+    }
+    let e = (p-center)*44.0/u.taps_eye.z;
+    if abs(e.x)<40.0 && abs(e.y)<30.0 {
+        // Gaze: the painted iris slides over the white, which gives way softly around it.
+        // At rest every pixel is the painted one.
+        let shift = vec2<f32>(turn*4.0,1.5*nod-2.0*contact);
+        let lid_top = -12.0+0.012*e.x*e.x;
+        let lid_base = 14.0-0.011*e.x*e.x;
+        let aperture = smoothstep(lid_top,lid_top+3.0,e.y)*(1.0-smoothstep(lid_base-2.0,lid_base,e.y));
+        let drag = band(length(e+vec2<f32>(0.0,2.0)),21.0,34.0);
+        let seen = sample_art(center+(e-shift*drag)*u.taps_eye.z/44.0).rgb;
+        c = vec4<f32>(mix(c.rgb,seen,aperture),c.a);
+    }
+    return c;
+}

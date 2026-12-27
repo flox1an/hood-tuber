@@ -2,7 +2,7 @@
 
 A self-contained 2D VTuber studio for OBS on macOS, built in Rust. Your avatar lip-syncs to your microphone level straight from the OBS mixer, types behind its laptop, and adopts the live ambient colors of your scene — no camera or face tracking required.
 
-Characters are plain data folders. The repository ships **Hoodie v2**, **Panda**, **Starlight** and **Starlight Layered**; pick one by its picture in the **Live** panel. All use the same transparent Syphon output.
+Characters are plain data folders. The repository ships **Hoodie v2**, **Panda**, **Starlight**, **Starlight Layered**, **Red Duck** and **Mina**; pick one by its picture in the **Live** panel. All use the same transparent Syphon output.
 
 <img src="character/hoodie/avatar.png" width="240" alt="Bearded chibi coder in a black hoodie and glasses behind a laptop">
 

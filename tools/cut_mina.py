@@ -184,26 +184,51 @@ def main():
     cuff_r = np.interp(XX, [900, 928, 979, 1012], [1098, 1093, 1076, 1068])
     below_l = polygon([(150, 1064), (273, 1077), (325, 1096), (346, 1099), (352, 1254), (150, 1254)], 0.6)
     below_r = polygon([(903, 1098), (928, 1093), (979, 1076), (1100, 1052), (1100, 1254), (897, 1254)], 0.6)
-    hands = []
-    for below, cuff in ((below_l, cuff_l), (below_r, cuff_r)):
-        hand = rgba(full_rgb, full_a * below)
-        lum_h = full_lum
-        cols = [x for x in np.nonzero(below[1120:1254].max(axis=0) > 0.5)[0]
-                if 1000 < int(cuff[0, x]) + 8 < 1200 and hand[int(cuff[0, x]) + 8, x, 3] > 0.95
-                and lum_h[int(cuff[0, x]) + 8, x] > 0.6]
-        if cols:
-            skin_color = np.median(np.array([hand[int(cuff[0, x]) + 8, x, :3] for x in cols]), axis=0)
-            # Every column of the wrist, so chain links do not leave stripes; only under the cuff.
-            for x in range(cols[0] + 2, cols[-1] + 3):
-                y0 = int(cuff[0, x]) + 9
-                hand[y0 - 28:y0, x, :3] = skin_color
-                hand[y0 - 28:y0, x, 3] = 1
-        hands.append(hand)
-    # The lower corner of the left cuff dips below the cut line: it stays with the sleeve.
-    corner = ((full_lum < 0.30) & (XX > 327) & (XX < 352) & (YY < 1108)).astype(np.float32)
-    hands[0][..., 3] *= 1 - corner
-    arm_a = arm_a * (1 - np.clip(below_l + below_r, 0, 1) * (1 - corner))
+    # plates/wrist_*.png: the two wrists painted without the jacket (230 px crops). At rest
+    # everything outside the cuff is the reference itself; only what the cuff hides is new.
+    hands, cuffs = [], []
+    for name, left, below, cuff in (("wrist_l", 230, below_l, cuff_l), ("wrist_r", 800, below_r, cuff_r)):
+        crop = Image.open(OUT / "plates" / f"{name}.png").convert("RGB").resize((230, 230), Image.LANCZOS)
+        bare = np.zeros((SIZE, SIZE, 3), np.float32)
+        bare[..., 1] = 1
+        bare[980:1210, left:left + 230] = np.asarray(crop, np.float32) / 255
+        green = np.clip((bare[..., 1] - np.maximum(bare[..., 0], bare[..., 2]) - 0.15) * 3, 0, 1)
+        bare[..., 1] = np.where(green < 0.5, np.minimum(bare[..., 1], np.maximum(bare[..., 0], bare[..., 2])), bare[..., 1])
+        # The hand's side of the jacket: the crop also holds shorts and thigh.
+        own = (XX < 356) if left < AXIS else (XX > 896)
+        inside = own & (YY < 1208) & (XX >= left + 2) & (XX < left + 228)
+        jacket = ((full_lum < 0.24) & (np.abs(full_rgb - bare).max(axis=2) > 0.22) & inside
+                  & (YY < cuff + 16) & (YY > cuff - 40)).astype(np.float32)
+        jacket = morph(morph(jacket, -1), 2)
+        cuffs.append(jacket)
+        # Along and above the cuff edge the hand is the painted wrist, silhouette included.
+        near = YY < cuff + 14
+        painted = (1 - green) * inside * (YY > cuff - 34)
+        shown = full_a * below * (1 - jacket)
+        covered = np.maximum((near & ((below < 0.99) | (shown < 0.5))).astype(np.float32), jacket)
+        rgb = full_rgb * (1 - covered[..., None]) + bare * covered[..., None]
+        rgb[..., 1] = np.minimum(rgb[..., 1], np.maximum(rgb[..., 0], rgb[..., 2]) + 0.02)
+        alpha = np.where(near, np.maximum(painted, shown), full_a * below)
+        if left < AXIS:
+            # The painted left wrist is wider than the one the cuff was drawn around, so it
+            # takes over completely and fades into the reference on plain skin below.
+            own_w = np.maximum(1 - smooth(14.0, 34.0, YY - cuff), jacket)
+            rgb = full_rgb * (1 - own_w[..., None]) + bare * own_w[..., None]
+            alpha = painted * own_w + full_a * below * (1 - own_w)
+        hands.append(np.dstack([rgb, alpha]).astype(np.float32))
+    wrist_cloth = np.clip(cuffs[0] + cuffs[1], 0, 1)
+    arm_a = arm_a * (1 - np.clip(below_l + below_r, 0, 1) * (1 - wrist_cloth))
+    arm_a = np.maximum(arm_a, full_a * wrist_cloth)
     hands[1][1135:1175, 895:904, 3] = 0
+    # A stray piece of hand outline under the left cuff.
+    arm_a[1097:1140, 312:329] = 0
+    # What the reference shows at the cuff corners and neither sleeve nor hand draws.
+    front_rgb, front_a = plate("front")
+    for hand, cuff, side in zip(hands[1:], (cuff_r,), (1,)):
+        gap = ((front_a > 0.5) & (arm_a < 0.6) & (hand[..., 3] < 0.6) & (YY > cuff - 16) & (YY < cuff + 16)
+               & (((XX > 262) & (XX < 344)) if side < 0 else ((XX > 906) & (XX < 992))))
+        hand[gap, :3] = front_rgb[gap]
+        hand[gap, 3] = front_a[gap]
 
     # Torso: the body without the upper-arm stumps the plate kept, continued behind the belt.
     # Only neck, shoulder line and trunk: the upper arms belong to the arm layers behind.
@@ -321,6 +346,53 @@ def main():
     sleeve_l, sleeve_r = arm_l.copy(), arm_r.copy()
     sleeve_l[..., 3] *= cloth
     sleeve_r[..., 3] *= cloth
+
+    # The inside of the open jacket lies behind the body and stays put while the sleeves move
+    # in front of it. The plate marks where it shows; it continues, unseen at rest, behind the
+    # sleeves and down to the hem behind hips and thighs, so a swinging arm uncovers cloth.
+    seen = np.asarray(Image.open(OUT / "plates" / "lining.png").convert("L"), np.float32) / 255
+    seen = (seen > 0.5).astype(np.float32)
+    # Row by row and per side: from the jacket's inner edge to the body as marked, then one
+    # continuous sheet, generously wider than what shows and carried down to the hem.
+    lining_a = np.zeros((SIZE, SIZE), np.float32)
+    inward = np.zeros((SIZE, SIZE), np.float32)  # what lies inward of the jacket's inner edge
+    for side in (-1, 1):
+        half = seen * ((XX - AXIS) * side > 0)
+        rows = np.array([y for y in range(SIZE) if half[y].sum() > 2])
+        lo = np.array([np.argmax(half[y] > 0) for y in rows])
+        hi = np.array([SIZE - 1 - np.argmax(half[y, ::-1] > 0) for y in rows])
+        for y in range(rows.min() - 40, 1168):
+            x_lo, x_hi = np.interp(y, rows, lo), np.interp(y, rows, hi)
+            outer, body = (x_lo, x_hi) if side < 0 else (x_hi, x_lo)
+            # The arm turns about the shoulder and travels furthest at the hem, so the
+            # spare cloth behind the jacket grows downwards. At rest the jacket covers it.
+            spare = np.interp(y, [960, 1090], [40, 55])
+            x0, x1 = sorted((outer + side * spare, body - side * 28))
+            if y >= rows.min():
+                lining_a[y, int(x0):int(x1)] = 1
+            if y <= rows.max() + 4:
+                edge = int(outer)
+                if side < 0:
+                    inward[y, edge:AXIS] = 1
+                else:
+                    inward[y, AXIS:edge + 1] = 1
+    # Never outside the resting figure, and never a ragged edge where it meets background.
+    hidden = morph((fg > 0.5).astype(np.float32), -2)
+    sheet = morph(morph(lining_a * hidden, -3), 3)
+    lining_a = np.maximum(morph(seen, 1), sheet)
+    # Colour it from the dark cloth only; edge pixels of denim and skin would streak into it.
+    cloth_only = morph(seen, -2) * (front @ np.float32([0.299, 0.587, 0.114]) < 0.2)
+    lining = rgba(fill(front, cloth_only), blur(lining_a, 0.7))
+    jacket_back = over(lining, jacket_back)
+    # Below the elbows nothing may stand outside the resting figure, or it shows as a block.
+    # Low down the jacket is narrow. Beyond its inner edge the lining stays well inside the
+    # jacket's outline, or an arm swinging inwards would leave it standing beside the jacket.
+    leather = (np.maximum(arm_l[..., 3], arm_r[..., 3]) > 0.5).astype(np.float32)
+    # ...and unbroken under the zipper edge, or a swinging arm opens a slot beside it.
+    allowed = np.maximum.reduce([morph(leather, -14), morph(inward, 18) * leather, inward, morph(seen, 1)])
+    jacket_back[..., 3] = np.where(YY > 960, np.minimum(jacket_back[..., 3], blur(allowed, 0.7)), jacket_back[..., 3])
+    for part in (arm_l, arm_r, sleeve_l, sleeve_r):
+        part[..., 3] *= 1 - blur(np.maximum(inward, morph(seen, 1)), 0.7)
 
     layers = [("hair_l", left), ("hair_r", right), ("hair_mid", mid), ("jacket_back", jacket_back),
               ("hips", hips), ("hand_l", hands[0]), ("hand_r", hands[1]), ("arm_l", arm_l), ("arm_r", arm_r),

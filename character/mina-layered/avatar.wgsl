@@ -156,6 +156,44 @@ fn body_shadow(q: vec2<f32>) -> f32 {
     return (1.0 - smoothstep(3.0, 19.0, d))*smoothstep(550.0, 650.0, q.y)*(1.0 - smoothstep(760.0, 800.0, q.y));
 }
 
+// Cast shadow of the open jacket on what lies a few centimetres behind it (waist, shorts,
+// thighs). The light comes from the front and above, so the shadow drops inwards and down.
+// It follows the arms. The arrays are the half widths of the jacket's inner edge in
+// arm_l/arm_r.png every 16 art px from y 720: measure them again if the arm cut changes.
+fn jacket_shadow(p: vec2<f32>, lift: f32, shoulders: f32, breath: f32) -> f32 {
+    var left = array<f32, 30>(160.0, 165.0, 169.0, 172.0, 170.0, 166.0, 162.0, 161.0, 161.0, 163.0, 166.0, 171.0, 178.0, 184.0, 188.0, 191.0, 193.0, 196.0, 200.0, 203.0, 206.0, 209.0, 219.0, 221.0, 223.0, 225.0, 226.0, 227.0, 227.0, 228.0);
+    var right = array<f32, 30>(159.0, 164.0, 167.0, 170.0, 167.0, 164.0, 161.0, 159.0, 160.0, 161.0, 165.0, 170.0, 176.0, 182.0, 186.0, 188.0, 189.0, 193.0, 196.0, 199.0, 203.0, 206.0, 215.0, 216.0, 218.0, 221.0, 222.0, 223.0, 223.0, 224.0);
+    let hand = select(-1.0, 1.0, p.x > 627.0);
+    // The point of the jacket that stands between this pixel and the light.
+    let q = arm_motion(p + vec2<f32>(hand*32.0, -20.0), hand, lift, shoulders, breath);
+    let at = clamp((q.y - 720.0)/16.0, 0.0, 29.0 - 0.001);
+    let i = i32(at);
+    let f = at - f32(i);
+    let edge = select(mix(left[i], left[i+1], f), mix(right[i], right[i+1], f), hand > 0.0);
+    let covered = smoothstep(-20.0, 20.0, abs(q.x - 627.0) - edge);
+    return covered*smoothstep(760.0, 830.0, q.y)*(1.0 - smoothstep(1185.0, 1205.0, q.y));
+}
+
+// Cast shadow of a sleeve cuff on the wrist and hand below it. Sleeve and hand move
+// differently, so it is computed from where the cuff is now, never painted on the hand.
+// The points are the lower edges of sleeve_l/r.png: measure them again if the cut changes.
+fn cuff_shadow(p: vec2<f32>, hand: f32, lift: f32, shoulders: f32, breath: f32) -> f32 {
+    let q = arm_motion(p, hand, lift, shoulders, breath);
+    // The cuff's two lower corners in sleeve_l/r.png. The shadow's lower edge is one arc
+    // that bows the same way as the cuff's outline, up towards it in the middle of the wrist.
+    let from_x = select(276.0, 930.0, hand > 0.0);
+    let from_y = select(1076.0, 1090.0, hand > 0.0);
+    let to_y = select(1090.0, 1076.0, hand > 0.0);
+    let along = (q.x - from_x)/48.0;
+    let t = clamp(2.0*along - 1.0, -1.0, 1.0);
+    let lower = mix(from_y, to_y, along) + 15.0 - 8.0*(1.0 - t*t);
+    return 1.0 - smoothstep(-3.0, 3.0, q.y - lower);
+}
+
+fn cast_on(c: vec4<f32>, shade: f32) -> vec4<f32> {
+    return vec4<f32>(c.rgb*mix(vec3<f32>(1.0), vec3<f32>(0.80,0.73,0.76), shade), c.a);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let kind = i32(placement.params.x + 0.5);
@@ -189,6 +227,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return sample_art(p);
     }
     if kind == 2 || kind == 12 {
+        // Arms hang from the torso, which already carries the chest's sideways shift.
+        var shade = 0.0;
+        if kind == 2 {
+            shade = jacket_shadow(p, s.z, s.y, breath);
+        } else {
+            shade = jacket_shadow(p - vec2<f32>(u.hair.x + 0.6*u.hair.z, 0.0), s.x, s.y, breath);
+        }
         if kind == 2 {
             let chest = band(y-640.0,45.0,120.0)*band(dx,110.0,185.0);
             p.y += chest*1.8*breath;
@@ -200,7 +245,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p = posture(p, kind == 2);
         // The thighs continue below the art, so a hop never shows their end.
         p.y = min(p.y, 1251.5);
-        return sample_art(p);
+        return cast_on(sample_art(p), shade);
     }
     if kind == 3 {
         // One layer per arm (params.y: -1 left, 1 right).
@@ -213,6 +258,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // The hand is one rigid piece: it rides on the wrist (no squash, no size change) and only
         // tips in the picture plane, fingers outwards and up.
         let hand = placement.params.y;
+        let shade = cuff_shadow(p, hand, s.z, s.w, breath);
         let wrist = vec2<f32>(627.0+hand*327.0,1084.0);
         let a = arm_motion(wrist, hand, s.z, s.w, breath);
         let b = arm_motion(wrist+vec2<f32>(0.0,40.0), hand, s.z, s.w, breath);
@@ -220,7 +266,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p = turn_about(p - wrist + a, a, ride);
         let tip = clamp(0.07*s.x + 0.24*s.y + 0.10*s.z, -0.05, 0.30);
         p = turn_about(p, a, hand*tip);
-        return sample_art(p);
+        let c = sample_art(p);
+        return vec4<f32>(c.rgb*mix(vec3<f32>(1.0), vec3<f32>(0.865,0.745,0.735), shade), c.a);
     }
     if kind == 4 || kind == 9 {
         let cap = kind == 9;

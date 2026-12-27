@@ -83,22 +83,15 @@ pub fn check_png(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 fn ensure_shader(dir: &Path, hoodie: bool) -> Result<()> {
-    let path = dir.join("avatar.frag");
-    // Only migrate exact copies of the old bundled shader. Never replace custom GLSL.
-    use sha2::{Digest, Sha256};
-    let old = if hoodie {
-        "fdcd669955e45582e7f62b03ecae8a3567acf1b418a5be226dee270d65a236cd"
-    } else {
-        "d41cb9432de27812d90a54db75e300459a862ed1036a82764e271bce40277aae"
-    };
-    if !path.exists() || format!("{:x}", Sha256::digest(fs::read(&path)?)) == old {
-        let temp = dir.join("avatar.frag.new");
+    let path = dir.join("avatar.wgsl");
+    if !path.exists() {
+        let temp = dir.join("avatar.wgsl.new");
         fs::write(
             &temp,
             if hoodie {
-                include_str!("../web/shaders/avatar.frag")
+                include_str!("shaders/avatar.wgsl")
             } else {
-                include_str!("../web/shaders/portrait.frag")
+                include_str!("shaders/portrait.wgsl")
             },
         )?;
         fs::rename(temp, path)?;

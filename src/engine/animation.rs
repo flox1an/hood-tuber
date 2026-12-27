@@ -1,0 +1,491 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Priority levels from lowest to highest.
+/// Higher priorities override lower ones independently per motion channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Idle = 0,
+    Keyboard = 1,
+    Speech = 2,
+    Expression = 3,
+    Manual = 4,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Expression {
+    Neutral,
+    Happy,
+    Laugh,
+    Wow,
+    Smirk,
+    Tired,
+    Focused,
+}
+
+impl Expression {
+    pub const ALL: &'static [Expression] = &[
+        Expression::Neutral,
+        Expression::Happy,
+        Expression::Laugh,
+        Expression::Wow,
+        Expression::Smirk,
+        Expression::Tired,
+        Expression::Focused,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Expression::Neutral => "Neutral",
+            Expression::Happy => "Happy",
+            Expression::Laugh => "Laugh",
+            Expression::Wow => "Wow",
+            Expression::Smirk => "Smirk",
+            Expression::Tired => "Tired",
+            Expression::Focused => "Focused",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LiveAction {
+    LookAtCamera,
+    Wink,
+    NodYes,
+    BurstTyping,
+}
+
+impl LiveAction {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            LiveAction::LookAtCamera => "Look at camera",
+            LiveAction::Wink => "Wink",
+            LiveAction::NodYes => "Nod yes",
+            LiveAction::BurstTyping => "Fast typing",
+        }
+    }
+}
+
+/// Final resolved pose sent to the GPU shader (and optionally mirrored to OBS).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Pose {
+    pub head: f32,
+    pub nod: f32,
+    pub eyes: f32,
+    pub contact: f32,
+    pub blink: f32,
+    pub mouth: f32,
+    pub hood: f32,
+    pub arms: f32,
+    pub taps: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OverrideVal {
+    priority: Priority,
+    value: f32,
+}
+
+#[derive(Default)]
+struct ChannelResolver {
+    best: Option<OverrideVal>,
+}
+
+impl ChannelResolver {
+    fn offer(&mut self, priority: Priority, value: f32) {
+        if self.best.is_none_or(|b| priority >= b.priority) {
+            self.best = Some(OverrideVal { priority, value });
+        }
+    }
+    fn resolve(&self, fallback: f32) -> f32 {
+        self.best.map_or(fallback, |b| b.value)
+    }
+}
+
+/// Deterministic PRNG (xorshift32) so tests and runtime need no extra crate.
+struct Rng(u32);
+impl Rng {
+    fn new(seed: u32) -> Self {
+        Self(seed.max(1))
+    }
+    fn next_f32(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x as f32) / (u32::MAX as f32)
+    }
+    fn range(&mut self, min: f32, max: f32) -> f32 {
+        min + self.next_f32() * (max - min)
+    }
+}
+
+pub struct AnimationEngine {
+    rng: Rng,
+    t: f32,
+    blink_at: f32,
+    next_pose: f32,
+    next_look: f32,
+    yaw: f32,
+    pitch: f32,
+    look: f32,
+    contact: f32,
+    target_x: f32,
+    target_y: f32,
+    target_look: f32,
+    demo_typing: bool,
+    mode_end: f32,
+    speaking: bool,
+    speech_start: f32,
+    speech_end: f32,
+    strokes: [f32; 2],
+    velocity: [f32; 2],
+    next_stroke: f32,
+    hand: usize,
+    mouth_pose: f32,
+
+    // Live control deck state
+    pub expression: Expression,
+    pub look_at_camera_hold: bool,
+    pub look_at_camera_toggle: bool,
+    pub burst_typing_hold: bool,
+    wink_timer: f32,
+    nod_timer: f32,
+}
+
+impl Default for AnimationEngine {
+    fn default() -> Self {
+        Self {
+            rng: Rng::new(0x5EED_CAFE),
+            t: 0.0,
+            blink_at: 1.6,
+            next_pose: 0.0,
+            next_look: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            look: 0.0,
+            contact: 0.0,
+            target_x: 0.0,
+            target_y: 0.0,
+            target_look: 0.0,
+            demo_typing: false,
+            mode_end: 2.2,
+            speaking: true,
+            speech_start: 0.0,
+            speech_end: 2.6,
+            strokes: [0.0; 2],
+            velocity: [0.0; 2],
+            next_stroke: 0.0,
+            hand: 0,
+            mouth_pose: 0.0,
+            expression: Expression::Neutral,
+            look_at_camera_hold: false,
+            look_at_camera_toggle: false,
+            burst_typing_hold: false,
+            wink_timer: 0.0,
+            nod_timer: 0.0,
+        }
+    }
+}
+
+impl AnimationEngine {
+    pub fn trigger(&mut self, action: LiveAction) {
+        match action {
+            LiveAction::LookAtCamera => self.look_at_camera_toggle = !self.look_at_camera_toggle,
+            LiveAction::Wink => self.wink_timer = 0.36,
+            LiveAction::NodYes => self.nod_timer = 0.9,
+            LiveAction::BurstTyping => self.burst_typing_hold = !self.burst_typing_hold,
+        }
+    }
+
+    pub fn set_expression(&mut self, expr: Expression) {
+        self.expression = expr;
+    }
+
+    pub fn step(
+        &mut self,
+        dt: f32,
+        settings: &Value,
+        typing_active: bool,
+        mic_active: bool,
+        mouth_goal: f32,
+    ) -> Pose {
+        let dt = dt.clamp(0.0, 0.06);
+        let running = settings["running"].as_bool().unwrap_or(true);
+        let manual = |k: &str| settings[k].as_f64().unwrap_or(0.0) as f32 / 100.0;
+        let is_auto = |k: &str| settings[format!("auto{k}")].as_bool().unwrap_or(true);
+
+        if running {
+            self.t += dt;
+            if self.wink_timer > 0.0 {
+                self.wink_timer = (self.wink_timer - dt).max(0.0);
+            }
+            if self.nod_timer > 0.0 {
+                self.nod_timer = (self.nod_timer - dt).max(0.0);
+            }
+            if self.t > self.mode_end {
+                self.demo_typing = !self.demo_typing;
+                self.mode_end = self.t
+                    + if self.demo_typing {
+                        self.rng.range(1.4, 4.2)
+                    } else {
+                        self.rng.range(2.0, 5.0)
+                    };
+                self.next_pose = self.t;
+            }
+        }
+
+        let typing_mode = settings["typing"].as_str().unwrap_or("demo");
+        let keyboard_typing = match typing_mode {
+            "keys" => typing_active,
+            "off" => false,
+            _ => self.demo_typing,
+        };
+        let effective_typing = keyboard_typing || self.burst_typing_hold;
+
+        if running {
+            if self.t > self.next_pose {
+                self.target_x = self.rng.range(-0.9, 0.9);
+                self.target_y = if effective_typing {
+                    0.86
+                } else {
+                    self.rng.range(-0.72, 0.4)
+                };
+                self.next_pose = self.t + self.rng.range(1.3, 4.6);
+            }
+            if self.t > self.next_look {
+                self.target_look = self.rng.range(-1.0, 1.0);
+                self.next_look = self.t + self.rng.range(0.45, 2.8);
+            }
+            let pitch_goal = if effective_typing { 0.86 } else { self.target_y };
+            self.yaw += (self.target_x - self.yaw) * (1.0 - (-dt * 3.0).exp());
+            self.pitch += (pitch_goal - self.pitch) * (1.0 - (-dt * 4.0).exp());
+            self.look += (self.target_look - self.look) * (1.0 - (-dt * 19.0).exp());
+            if self.t > self.blink_at + 0.22 {
+                self.blink_at = self.t + self.rng.range(2.0, 6.0);
+            }
+            if self.t > self.speech_end {
+                self.speaking = !self.speaking;
+                self.speech_start = self.t;
+                self.speech_end = self.t
+                    + if self.speaking {
+                        self.rng.range(0.75, 3.8)
+                    } else {
+                        self.rng.range(0.38, 2.4)
+                    };
+            }
+
+            // Typing spring integration per hand
+            if effective_typing && self.t >= self.next_stroke {
+                if self.rng.next_f32() < 0.78 {
+                    self.hand = 1 - self.hand;
+                }
+                self.velocity[self.hand] = self.rng.range(38.0, 59.0);
+                let pause = if self.burst_typing_hold {
+                    self.rng.range(0.05, 0.11)
+                } else {
+                    self.rng.range(0.09, 0.19) + if self.rng.next_f32() < 0.13 { 0.2 } else { 0.0 }
+                };
+                self.next_stroke = self.t + pause;
+            }
+            for i in 0..2 {
+                let mut left = dt;
+                while left > 0.0 {
+                    let s = left.min(0.006);
+                    self.velocity[i] -= (1450.0 * self.strokes[i] + 41.0 * self.velocity[i]) * s;
+                    self.strokes[i] += self.velocity[i] * s;
+                    left -= s;
+                }
+            }
+        }
+
+        // Smooth voice lip-sync envelope
+        let mouth_rate = if mouth_goal > self.mouth_pose {
+            36.0
+        } else {
+            17.0
+        };
+        self.mouth_pose += (mouth_goal - self.mouth_pose) * (1.0 - (-dt * mouth_rate).exp());
+
+        let idle_blink = (1.36 - (self.t - self.blink_at - 0.105).abs() * 13.0).clamp(0.0, 1.0);
+        let idle_hood = 0.75 * (self.t * 1.52).sin() + 0.25 * (self.t * 2.35).sin();
+        let sim_mouth = if self.speaking {
+            let env = ((self.t - self.speech_start) * 7.0)
+                .min((self.speech_end - self.t) * 7.0)
+                .clamp(0.0, 1.0);
+            env * (0.42 + 0.36 * (24.0 * self.t).sin() + 0.21 * (39.0 * self.t).sin()).max(0.0)
+        } else {
+            0.0
+        };
+
+        // Per-channel priority stack
+        let mut head = ChannelResolver::default();
+        let mut nod = ChannelResolver::default();
+        let mut eyes = ChannelResolver::default();
+        let mut contact = ChannelResolver::default();
+        let mut blink = ChannelResolver::default();
+        let mut mouth = ChannelResolver::default();
+        let mut hood = ChannelResolver::default();
+        let mut arms = ChannelResolver::default();
+
+        // Priority 0: Idle
+        head.offer(Priority::Idle, self.yaw);
+        nod.offer(Priority::Idle, self.pitch - 0.13 * sim_mouth);
+        eyes.offer(Priority::Idle, self.look);
+        contact.offer(Priority::Idle, 0.0);
+        blink.offer(Priority::Idle, idle_blink);
+        mouth.offer(Priority::Idle, sim_mouth);
+        hood.offer(Priority::Idle, idle_hood);
+        arms.offer(Priority::Idle, self.strokes[1] - self.strokes[0]);
+
+        // Priority 1: Keyboard activity
+        if keyboard_typing && typing_mode == "keys" {
+            nod.offer(Priority::Keyboard, self.pitch.max(0.65));
+            arms.offer(Priority::Keyboard, self.strokes[1] - self.strokes[0]);
+        }
+
+        // Priority 2: Speech reaction (when mic is active)
+        if mic_active {
+            mouth.offer(Priority::Speech, self.mouth_pose);
+            nod.offer(Priority::Speech, self.pitch - 0.13 * self.mouth_pose);
+        }
+
+        // Priority 3: Expression
+        match self.expression {
+            Expression::Neutral => {}
+            Expression::Happy => {
+                hood.offer(Priority::Expression, idle_hood * 1.15 + 0.25);
+                blink.offer(Priority::Expression, idle_blink.max(0.14));
+                contact.offer(Priority::Expression, 0.6);
+            }
+            Expression::Laugh => {
+                let bounce = (self.t * 11.0).sin().abs();
+                hood.offer(Priority::Expression, 0.4 + 0.55 * bounce);
+                nod.offer(Priority::Expression, -0.35 + 0.35 * bounce);
+                blink.offer(Priority::Expression, 0.72);
+                mouth.offer(Priority::Expression, 0.7 + 0.28 * bounce);
+            }
+            Expression::Wow => {
+                nod.offer(Priority::Expression, -0.45);
+                eyes.offer(Priority::Expression, 0.0);
+                contact.offer(Priority::Expression, 1.0);
+                blink.offer(Priority::Expression, 0.0);
+                mouth.offer(Priority::Expression, mouth_goal.max(0.62));
+            }
+            Expression::Smirk => {
+                head.offer(Priority::Expression, 0.32);
+                eyes.offer(Priority::Expression, -0.25);
+                contact.offer(Priority::Expression, 0.8);
+                blink.offer(Priority::Expression, idle_blink.max(0.18));
+            }
+            Expression::Tired => {
+                nod.offer(Priority::Expression, 0.45);
+                blink.offer(Priority::Expression, idle_blink.max(0.45));
+                hood.offer(Priority::Expression, idle_hood * 0.65 - 0.3);
+            }
+            Expression::Focused => {
+                nod.offer(Priority::Expression, 0.72);
+                eyes.offer(Priority::Expression, 0.0);
+                contact.offer(Priority::Expression, 0.0);
+            }
+        }
+
+        // Priority 4: Manual actions & manual slider overrides
+        if self.look_at_camera_hold || self.look_at_camera_toggle {
+            head.offer(Priority::Manual, 0.0);
+            nod.offer(Priority::Manual, -0.08);
+            eyes.offer(Priority::Manual, 0.0);
+            contact.offer(Priority::Manual, 1.0);
+        }
+        if self.wink_timer > 0.0 {
+            let p = ((0.36 - self.wink_timer) / 0.36).clamp(0.0, 1.0);
+            let env = (p * std::f32::consts::PI).sin();
+            blink.offer(Priority::Manual, env);
+            head.offer(Priority::Manual, 0.22 * env);
+        }
+        if self.nod_timer > 0.0 {
+            let p = ((0.9 - self.nod_timer) / 0.9).clamp(0.0, 1.0);
+            let wave = (p * std::f32::consts::PI * 3.0).sin() * (1.0 - p * 0.4);
+            nod.offer(Priority::Manual, wave * 0.75);
+        }
+        if !running || !is_auto("head") {
+            head.offer(Priority::Manual, manual("head"));
+        }
+        if !running || !is_auto("nod") {
+            nod.offer(Priority::Manual, manual("nod"));
+        }
+        if !running || !is_auto("eyes") {
+            eyes.offer(Priority::Manual, manual("eyes"));
+        }
+        if !running || !is_auto("contact") {
+            contact.offer(Priority::Manual, manual("contact"));
+        }
+        if !running || !is_auto("blink") {
+            blink.offer(Priority::Manual, manual("blink"));
+        }
+        if !running || !is_auto("mouth") {
+            mouth.offer(Priority::Manual, manual("mouth"));
+        }
+        if !running || !is_auto("hood") {
+            hood.offer(Priority::Manual, manual("hood"));
+        }
+        if !running || !is_auto("arms") {
+            arms.offer(Priority::Manual, manual("arms"));
+        }
+
+        let target_contact = contact.resolve(0.0);
+        self.contact += (target_contact - self.contact) * (1.0 - (-dt * 12.0).exp());
+        let final_arms = arms.resolve(0.0);
+        let taps = if running && is_auto("arms") {
+            self.strokes
+        } else {
+            [(-final_arms).max(0.0), final_arms.max(0.0)]
+        };
+
+        Pose {
+            head: head.resolve(0.0),
+            nod: nod.resolve(0.0),
+            eyes: eyes.resolve(0.0),
+            contact: if running && is_auto("contact") && !self.look_at_camera_hold && !self.look_at_camera_toggle {
+                self.contact
+            } else {
+                target_contact
+            },
+            blink: blink.resolve(0.0),
+            mouth: mouth.resolve(0.0),
+            hood: hood.resolve(0.0),
+            arms: final_arms,
+            taps,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::defaults;
+
+    #[test]
+    fn priority_override_order() {
+        let mut r = ChannelResolver::default();
+        r.offer(Priority::Idle, 0.1);
+        r.offer(Priority::Speech, 0.5);
+        r.offer(Priority::Keyboard, 0.2); // lower than Speech -> ignored
+        assert_eq!(r.resolve(0.0), 0.5);
+        r.offer(Priority::Manual, 0.9);
+        assert_eq!(r.resolve(0.0), 0.9);
+    }
+
+    #[test]
+    fn manual_action_beats_expression() {
+        let mut eng = AnimationEngine::default();
+        let cfg = defaults();
+        eng.set_expression(Expression::Smirk);
+        eng.look_at_camera_hold = true;
+        let pose = eng.step(0.016, &cfg, false, false, 0.0);
+        assert_eq!(pose.contact, 1.0);
+        assert_eq!(pose.head, 0.0);
+    }
+}

@@ -2,10 +2,13 @@ mod models;
 #[macro_use]
 extern crate objc;
 mod config;
+mod engine;
 mod lighting;
 mod mac;
 mod obs;
+mod output;
 mod server;
+mod ui;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::{
@@ -70,6 +73,7 @@ impl App {
 struct Cli {
     port: u16,
     headless: bool,
+    web: bool,
     no_open: bool,
     login: bool,
 }
@@ -79,6 +83,7 @@ fn parse_args() -> Result<Option<Cli>> {
         .unwrap_or_else(|_| "4173".into())
         .parse::<u16>()?;
     let mut headless = false;
+    let mut web = false;
     let mut no_open = false;
     let mut login = false;
 
@@ -87,15 +92,16 @@ fn parse_args() -> Result<Option<Cli>> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "Hoodie Avatar {} — Self-contained 2D VTuber studio for OBS (macOS)
+                    "Hoodie Avatar {} — Native Rust VTuber engine & Live Control Deck for OBS
 
 USAGE:
   hoodie-avatar [OPTIONS]
 
 OPTIONS:
-  -p, --port <PORT>   Local HTTP port (default: 4173, or HOODIE_PORT)
-      --no-open       Do not open the Studio in a browser on startup
-      --headless      Run without the macOS menu bar icon (for terminal use)
+  -p, --port <PORT>   Local HTTP port for OBS Bridge (default: 4173, or HOODIE_PORT)
+      --web           Use legacy browser Studio + menu bar instead of native window
+      --no-open       Do not open the browser Studio when using --web
+      --headless      Run HTTP/OBS server only without any GUI
       --login         Internal flag used by LaunchAgent at login
   -V, --version       Print version information
   -h, --help          Print this help message",
@@ -117,6 +123,7 @@ OPTIONS:
                 }
             }
             "--headless" => headless = true,
+            "--web" => web = true,
             "--no-open" => no_open = true,
             "--login" => login = true,
             other => bail!("unknown argument: {other} (try --help)"),
@@ -125,6 +132,7 @@ OPTIONS:
     Ok(Some(Cli {
         port,
         headless,
+        web,
         no_open,
         login,
     }))
@@ -189,14 +197,14 @@ fn main() -> Result<()> {
     rt.spawn(mac::typing(app.clone()));
 
     println!("Hoodie Avatar {}", env!("CARGO_PKG_VERSION"));
-    println!("  Studio:   {}", app.url("studio"));
     println!("  OBS URL:  {}", app.url("avatar"));
+    println!("  Web UI:   {}", app.url("studio"));
     println!("  Settings: {}", app.file.display());
 
     if headless_or_open(cli.headless, cli.no_open, cli.login, &app.url("studio")) {
         println!("Running in headless mode. Press Ctrl+C to stop.");
         rt.block_on(server_task)??;
-    } else {
+    } else if cli.web || cli.login {
         println!("Press Ctrl+C in this terminal (or use the menu bar icon) to quit.");
         rt.spawn(async {
             if tokio::signal::ctrl_c().await.is_ok() {
@@ -205,6 +213,15 @@ fn main() -> Result<()> {
             }
         });
         mac::menu(app, !cli.no_open && !cli.login);
+    } else {
+        println!("Launching native Rust UI (wgpu + WGSL). Press Ctrl+C or close the window to quit.");
+        rt.spawn(async {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                println!("\nShutting down Hoodie Avatar...");
+                std::process::exit(0);
+            }
+        });
+        ui::run(app)?;
     }
     Ok(())
 }

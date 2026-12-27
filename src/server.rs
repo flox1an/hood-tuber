@@ -15,14 +15,15 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::{collections::HashMap, convert::Infallible, fs, time::Instant};
-const PAGE: &str = include_str!("../web/index.html");
-fn render(overlay: bool) -> Html<String> {
+fn render(_overlay: bool) -> Html<String> {
     Html(
-        PAGE.replace("{{mode}}", if overlay { "overlay" } else { "studio" })
-            .replace("{{css}}", include_str!("../web/style.css"))
-            .replace("{{renderer}}", include_str!("../web/renderer.js"))
-            .replace("{{vertex}}", include_str!("../web/shaders/avatar.vert"))
-            .replace("{{studio}}", include_str!("../web/studio.js")),
+        "<!doctype html><meta charset=\"utf-8\"><title>Hoodie Avatar</title>\
+         <body style=\"margin:0;background:#0c0f16;color:#eef2f7;font:15px system-ui;display:grid;place-items:center;height:100vh\">\
+         <div style=\"text-align:center;max-width:460px;padding:24px\">\
+         <h1 style=\"margin:0 0 8px;font-size:22px\">Hoodie Avatar (Native Rust)</h1>\
+         <p style=\"color:#9aa8be;line-height:1.5\">The Studio and Avatar renderer now run natively in Rust (wgpu + WGSL). Use the native Hoodie Avatar window and connect OBS via Syphon (macOS) or Spout2 (Windows).</p>\
+         </div></body>"
+            .to_owned(),
     )
 }
 pub fn router(app: Shared) -> Router {

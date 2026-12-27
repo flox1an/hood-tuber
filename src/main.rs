@@ -145,10 +145,15 @@ fn main() -> Result<()> {
     let listener = match std::net::TcpListener::bind(("127.0.0.1", cli.port)) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && !cli.headless => {
-            let url = format!("http://127.0.0.1:{}/studio", cli.port);
-            println!("Hoodie Avatar is already running — opening {url}");
-            if !cli.no_open {
+            if cli.web && !cli.no_open {
+                let url = format!("http://127.0.0.1:{}/studio", cli.port);
+                println!("Hoodie Avatar is already running — opening {url}");
                 mac::open(&url);
+            } else {
+                eprintln!(
+                    "Hoodie Avatar is already running on port {}.\nQuit the existing instance first (or pass --port <PORT>).",
+                    cli.port
+                );
             }
             return Ok(());
         }

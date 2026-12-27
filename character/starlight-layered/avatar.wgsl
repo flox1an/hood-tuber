@@ -127,6 +127,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return shade(in);
 }
 
+fn shoulder_lift(p: vec2<f32>, neck_x: f32, shoulders: f32) -> f32 {
+    return shoulders*9.0*band(abs(p.x-neck_x)-215.0,50.0,120.0)*band(p.y-700.0,70.0,190.0);
+}
+
 fn shade(in: VsOut) -> vec4<f32> {
     let kind_id = i32(placement.params.x + 0.5);
     // Skull and torso follow the smoothed posture, not the raw head signal.
@@ -173,7 +177,7 @@ fn shade(in: VsOut) -> vec4<f32> {
     }
     if kind == 2 {
         // Shoulders rise and sink on their own, neck, harness and waist stay put.
-        p.y += placement.signals.y*9.0*band(abs(dx)-215.0,50.0,120.0)*band(y-700.0,70.0,190.0);
+        p.y += shoulder_lift(rest_p,neck.x,s.y);
     }
     if kind == 3 {
         p += sleeve_shift(rest_p, neck.x, u.body.xy, s.w, breath);
@@ -198,9 +202,10 @@ fn shade(in: VsOut) -> vec4<f32> {
     }
     // Head turn: skull and scalp hair move like the front of a ball. The middle
     // travels most, the outline stays, so the far side narrows and the near widens.
-    if kind == 4 || kind == 9 {
-        let cap = kind == 9;
-        let yaw = select(placement.signals.z, placement.signals.x, cap);
+    if kind == 4 || kind == 9 || kind == 5 {
+        // Locks inherit the cap transform. Match its warp at the roots too.
+        let cap = kind != 4;
+        let yaw = select(select(s.z, s.x, cap), s.w, kind == 5);
         let across = clamp((p.x-neck.x)/select(170.0,205.0,cap),-1.0,1.0);
         let chin = 1.0-smoothstep(530.0,640.0,p.y);
         p.x -= yaw*select(26.0,34.0,cap)*(1.0-across*across)*chin;
@@ -227,11 +232,17 @@ fn shade(in: VsOut) -> vec4<f32> {
     }
 
     if kind == 5 {
-        // Pendulum from under the chin to the curled tips.
-        let w = smoothstep(520.0,750.0,p.y);
-        let lock = select(s.x,s.y,dx>0.0);
-        p.x -= w*w*((lock - s.z)*3.8 + lock*3.0);
-        p.y -= w*w*abs(lock - s.z)*0.8;
+        // Undo head motion in the hanging section only. The skull pivot
+        // is in art coordinates, distinct from the neck landmark.
+        // lockRoll leaves a small critically damped fraction of the tilt.
+        let pivot = (vec2<f32>(0.505,0.4129)-0.5)*1400.0 + 627.0;
+        var contact_p = turn_about(rest_p,pivot,radians(s.x));
+        contact_p.y += 0.85*s.y;
+        let weight = smoothstep(430.0,665.0,mix(rest_p.y,contact_p.y,0.5));
+        let lift = shoulder_lift(contact_p,neck.x,s.z);
+        contact_p += posture_shift(contact_p,neck.x,head,breath);
+        contact_p.y += lift;
+        p = mix(p,contact_p,weight);
     }
     if kind == 6 {
         // The bows ride on the turning head: both travel with it, the one turning

@@ -22,9 +22,9 @@ impl Thumbnails {
     pub fn refresh(&mut self, ctx: &egui::Context, file: &Path, models: &[Value]) {
         let new: Vec<String> = models
             .iter()
-            .filter_map(|m| m["id"].as_str())
-            .filter(|id| self.requested.insert((*id).to_owned()))
-            .map(str::to_owned)
+            .filter_map(|m| Some((m["id"].as_str()?, &m["stamp"])))
+            .filter(|(id, stamp)| self.requested.insert(format!("{id}/{stamp}")))
+            .map(|(id, _)| id.to_owned())
             .collect();
         if !new.is_empty() {
             let (tx, rx) = mpsc::channel();

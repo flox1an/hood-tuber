@@ -1,6 +1,7 @@
 mod models;
 #[macro_use]
 extern crate objc;
+mod cli;
 mod config;
 mod engine;
 mod lighting;
@@ -85,7 +86,19 @@ USAGE:
   hoodtuber validate MODEL_DIR
   hoodtuber render MODEL_DIR JOB.json OUTPUT_DIR
   hoodtuber bench MODEL_DIR
-  Use - for JSON on stdin. See RIGGING.md for the job format.
+  Use - for JSON on stdin.
+
+FOR AGENTS AND SCRIPTS:
+  hoodtuber guide [FILE]          How to build a character (start here)
+  hoodtuber models                Characters in the library
+  hoodtuber new PNG NAME          Add a picture as a simple character
+  hoodtuber install DIR [--replace]
+
+WITH THE APP RUNNING:
+  hoodtuber status
+  hoodtuber select ID
+  hoodtuber play NAME             Action or expression
+  hoodtuber snapshot FILE.png
 
 OPTIONS:
   -V, --version       Print version information
@@ -105,6 +118,18 @@ OPTIONS:
 fn main() -> Result<()> {
     if matches!(env::args().nth(1).as_deref(), Some("validate" | "render" | "bench")) {
         match engine::offline::run(&env::args().skip(1).collect::<Vec<_>>()) {
+            Ok(result) => println!("{result}"),
+            Err(error) => {
+                eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| cli::COMMANDS.contains(&a.as_str())) {
+        match cli::run(&args) {
+            Ok(Value::Null) => {}
             Ok(result) => println!("{result}"),
             Err(error) => {
                 eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));

@@ -103,6 +103,9 @@ struct Event {
     index: usize,
     side: usize,
     time: f32,
+    /// Toggle actions: the wanted state and how far the fade has got.
+    on: bool,
+    level: f32,
 }
 pub struct Graph {
     ids: HashMap<String, usize>,
@@ -232,13 +235,26 @@ impl Graph {
     }
     pub fn trigger(&mut self, m: &Manifest, i: usize) {
         if let Some(Some(e)) = self.actions.get_mut(i) {
-            if e.time <= 0. {
+            if m.actions[i].toggle {
+                e.on = !e.on;
+                if e.on && m.actions[i].alternate {
+                    e.side = 1 - e.side;
+                }
+            } else if e.time <= 0. {
                 e.time = m.actions[i].duration;
                 if m.actions[i].alternate {
                     e.side = 1 - e.side;
                 }
             }
         }
+    }
+    /// Bit `i` is set while toggle action `i` is switched on.
+    pub fn toggled(&self) -> u32 {
+        self.actions
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.as_ref().is_some_and(|e| e.on))
+            .fold(0, |mask, (i, _)| mask | 1 << i)
     }
     pub fn apply(
         &mut self,
@@ -289,8 +305,22 @@ impl Graph {
                 }
                 for (slot, a) in self.actions.iter_mut().zip(&m.actions) {
                     if let Some(e) = slot {
-                        e.time = if running { (e.time - h).max(0.) } else { 0. };
-                        let value = (std::f32::consts::PI * e.time / a.duration).sin().powi(2);
+                        let value = if a.toggle {
+                            // Stays switched on through a pause and fades back in.
+                            let fade = if a.duration > 0. { a.duration } else { 0.5 };
+                            let step = h / fade;
+                            e.level = if !running {
+                                0.
+                            } else if e.on {
+                                (e.level + step).min(1.)
+                            } else {
+                                (e.level - step).max(0.)
+                            };
+                            (std::f32::consts::FRAC_PI_2 * e.level).sin().powi(2)
+                        } else {
+                            e.time = if running { (e.time - h).max(0.) } else { 0. };
+                            (std::f32::consts::PI * e.time / a.duration).sin().powi(2)
+                        };
                         v[e.index..e.index + 3].fill(0.);
                         v[e.index] = value;
                         v[e.index + 1 + e.side] = value;
@@ -394,27 +424,49 @@ mod tests {
     }
     #[test]
     fn signal_gestures_alternate_and_ignore_taps() {
-        let (m, mut g, mut u) = setup("panda");
+        let (mut m, _, mut u) = setup("panda");
         assert!(!m.keyboard && !m.ambient);
+        m.actions[3].toggle = false;
+        m.actions[3].alternate = true;
+        m.actions[3].duration = 3.2;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character/panda");
+        let mut g = Graph::compile(&m, &models::read(&dir).unwrap()).unwrap();
+        let signal = g.index("dance").unwrap();
         for side in [1, 0] {
             g.trigger(&m, 3);
             for frame in 0..210 {
-                g.apply(
-                    &m,
-                    &mut u,
-                    Pose {
-                        taps: [1.; 2],
-                        ..Default::default()
-                    },
-                    1. / 60.,
-                    true,
-                    true,
-                );
+                let p = Pose {
+                    taps: [1.; 2],
+                    ..Default::default()
+                };
+                g.apply(&m, &mut u, p, 1. / 60., true, true);
                 if frame == 95 {
-                    assert!(u.secondary[0][2 + side] > u.secondary[0][3 - side] + 0.2);
+                    assert!(g.value(signal + 1 + side) > 0.9);
+                    assert!(g.value(signal + 2 - side) == 0.);
                 }
             }
         }
+    }
+    #[test]
+    fn toggle_actions_hold_until_triggered_again() {
+        let (mut m, _, mut u) = setup("panda");
+        m.actions[3].duration = 0.;
+        m.check().unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character/panda");
+        let mut g = Graph::compile(&m, &models::read(&dir).unwrap()).unwrap();
+        let dance = g.index("dance").unwrap();
+        let mut run = |g: &mut Graph, frames| {
+            for _ in 0..frames {
+                g.apply(&m, &mut u, Pose::default(), 1. / 60., true, true);
+            }
+            g.value(dance)
+        };
+        g.trigger(&m, 3);
+        assert_eq!(g.toggled(), 1 << 3);
+        assert!(run(&mut g, 600) > 0.999);
+        g.trigger(&m, 3);
+        assert_eq!(g.toggled(), 0);
+        assert!(run(&mut g, 60) < 0.001);
     }
     #[test]
     fn reject_invalid_packages() {

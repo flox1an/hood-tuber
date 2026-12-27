@@ -1,6 +1,6 @@
 {"fps":60,"steps":[
  {"pose":{},"frames":60},
- {"pose":{},"action":"Raise paw","frames":96},{"pose":{},"frames":150},
+ {"pose":{},"action":"Dance","frames":96},{"pose":{},"frames":150},
  {"pose":{},"action":"Wave","frames":75},{"pose":{},"frames":14},{"pose":{},"frames":200},
  {"pose":{},"action":"Both paws","frames":72},{"pose":{},"frames":180},
  {"pose":{},"action":"Paws together","frames":84},{"pose":{},"frames":200},

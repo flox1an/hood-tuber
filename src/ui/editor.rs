@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 pub(super) struct Editor {
     draft: Option<Draft>,
     notice: String,
+    /// Whether the shown model differs from its shipped original; checked when loading it.
+    modified: Option<(PathBuf, bool)>,
+    confirm_reset: bool,
 }
 struct Draft {
     dir: PathBuf,
@@ -395,6 +398,12 @@ impl Editor {
                 }
             }
         });
+        if reload || self.modified.as_ref().is_none_or(|(d, _)| *d != dir) {
+            let modified = models::bundled_dir()
+                .is_some_and(|b| models::differs_from_shipped(&b, &shared.file, id));
+            self.modified = Some((dir.clone(), modified));
+            self.confirm_reset = false;
+        }
         if reload || self.draft.as_ref().is_none_or(|d| d.dir != dir) {
             self.notice.clear();
             self.draft = match Draft::load(dir) {
@@ -408,7 +417,10 @@ impl Editor {
         if let Some(d) = self.draft.as_mut() {
             if save {
                 self.notice = match d.apply() {
-                    Ok(()) => "Saved to character folder".into(),
+                    Ok(()) => {
+                        self.modified = None;
+                        "Saved to character folder".into()
+                    }
                     Err(e) => e.to_string(),
                 };
             }
@@ -422,6 +434,38 @@ impl Editor {
         } else {
             ui.label(&self.notice);
         }
+        // Tucked away at the end: only for models that have an original to go back to.
+        if self.modified.as_ref().is_some_and(|(_, m)| *m) {
+            ui.add_space(16.0);
+            ui.collapsing("Advanced", |ui| self.reset_controls(ui, shared, id));
+        }
+    }
+
+    fn reset_controls(&mut self, ui: &mut egui::Ui, shared: &Shared, id: &str) {
+        if !self.confirm_reset {
+            self.confirm_reset = ui.button("Reset to original…").clicked();
+            return;
+        }
+        ui.label("Discard your changes to this model? A backup is kept in the replaced/ folder.");
+        ui.horizontal(|ui| {
+            if ui.button("Reset").clicked() {
+                let result = models::bundled_dir()
+                    .ok_or_else(|| anyhow::anyhow!("Shipped characters not found"))
+                    .and_then(|b| models::reset(&b, &shared.file, id));
+                match result {
+                    Ok(()) => {
+                        // Reload the panel from the restored files.
+                        self.draft = None;
+                        self.modified = None;
+                    }
+                    Err(error) => self.notice = format!("{error:#}"),
+                }
+                self.confirm_reset = false;
+            }
+            if ui.button("Cancel").clicked() {
+                self.confirm_reset = false;
+            }
+        });
     }
 }
 

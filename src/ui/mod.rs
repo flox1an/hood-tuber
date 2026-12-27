@@ -4,6 +4,7 @@ mod editor;
 mod hotkeys;
 mod loader;
 mod thumbnails;
+mod control;
 mod theme;
 mod widgets;
 mod wizard;
@@ -57,6 +58,10 @@ enum RenderMsg {
     SetExpression(Expression),
     /// Index into the active package's actions.
     Action(usize),
+    /// Action label or expression name; answers what happened.
+    Play(String, mpsc::Sender<Result<String, String>>),
+    /// Answers with the pixels of the next rendered frame.
+    Snapshot(mpsc::Sender<Result<Vec<u8>, String>>),
 }
 
 /// What the render thread is doing, mirrored for the buttons: hotkeys change it
@@ -66,10 +71,14 @@ struct LiveState {
     expression: Expression,
     looking: bool,
     burst: bool,
+    /// Package toggle actions that are on, one bit per action.
+    toggled: u32,
 }
 
 struct RenderBridge {
     window_visible: AtomicBool,
+    /// Keeps rendering for command line requests while nothing else looks.
+    awake_until: Mutex<Option<Instant>>,
     syphon_clients: AtomicBool,
     render_fps_x10: AtomicU32,
     target_fps: AtomicU32,
@@ -88,6 +97,7 @@ impl Default for RenderBridge {
     fn default() -> Self {
         Self {
             window_visible: AtomicBool::new(true),
+            awake_until: Default::default(),
             syphon_clients: AtomicBool::new(false),
             render_fps_x10: AtomicU32::new(600),
             target_fps: AtomicU32::new(60),
@@ -98,6 +108,7 @@ impl Default for RenderBridge {
                 expression: Expression::Neutral,
                 looking: false,
                 burst: false,
+                toggled: 0,
             }),
             controls: Mutex::new(json!({})),
             controls_changed: AtomicBool::new(false),
@@ -208,6 +219,13 @@ impl HoodTuberApp {
                 );
             }
         }
+
+        control::spawn(
+            shared.clone(),
+            bridge.clone(),
+            tx_render.clone(),
+            cc.egui_ctx.clone(),
+        );
 
         let obs_port_text = cfg["obsPort"].as_i64().unwrap_or(4455).to_string();
         let avatar_name_text = cfg["avatarName"].as_str().unwrap_or("Avatar").to_owned();
@@ -339,6 +357,13 @@ impl HoodTuberApp {
                     self.wizard_step = 1;
                 }
                 if widgets::action_button(ui, "Reload model", ButtonVariant::Secondary).clicked() {
+                    // Picks up newer shipped characters; edited ones are left alone.
+                    if let Some(bundled) = models::bundled_dir() {
+                        if let Err(error) = models::seed(&bundled, &self.shared.file) {
+                            self.shared
+                                .report(json!({"renderError": format!("{error:#}")}));
+                        }
+                    }
                     self.bridge.reload_model.store(true, Ordering::Relaxed);
                     if let Ok(list) = models::scan(&self.shared.file) {
                         self.shared.report(json!({"models": list}));
@@ -437,25 +462,32 @@ impl HoodTuberApp {
 
     fn draw_package_actions(&mut self, ui: &mut egui::Ui, m: &Manifest) {
         let live = *self.bridge.live.lock().unwrap();
-        for (i, a) in m.actions.iter().enumerate() {
-            let on = match a.action {
-                Some(LiveAction::LookAtCamera) => live.looking,
-                Some(LiveAction::BurstTyping) => live.burst,
-                _ => false,
-            };
-            let variant = if on {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            };
-            let mut button = widgets::action_button(ui, &a.label, variant);
-            if i < 9 {
-                button = button.on_hover_text(format!("⌃⌥{}", i + 1));
-            }
-            if button.clicked() {
-                let _ = self.tx_render.send(RenderMsg::Action(i));
-            }
-        }
+        // An even grid: every cell has the same width, whatever its label.
+        let gap = 6.0;
+        let width = ui.available_width();
+        let columns = if width >= 480.0 { 3 } else { 2 };
+        let cell = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+        egui::Grid::new("package_actions")
+            .spacing(egui::vec2(gap, gap))
+            .min_col_width(cell)
+            .show(ui, |ui| {
+                for (i, a) in m.actions.iter().enumerate() {
+                    // `Some` for actions that stay on: whether this one is on right now.
+                    let state = match a.action {
+                        Some(LiveAction::LookAtCamera) => Some(live.looking),
+                        Some(LiveAction::BurstTyping) => Some(live.burst),
+                        _ => a.toggle.then(|| live.toggled & (1 << i) != 0),
+                    };
+                    let hotkey = (i < 9).then(|| (i + 1).to_string());
+                    if widgets::action_tile(ui, cell, &a.label, hotkey.as_deref(), state).clicked()
+                    {
+                        let _ = self.tx_render.send(RenderMsg::Action(i));
+                    }
+                    if (i + 1) % columns == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
     }
 
     fn draw_model_controls(&mut self, ui: &mut egui::Ui, id: &str, m: &Manifest) {
@@ -605,7 +637,7 @@ impl HoodTuberApp {
                             .corner_radius(theme::BUTTON_RADIUS)
                             .min_size(egui::vec2(96.0, 34.0)),
                         )
-                        .on_hover_text(format!("{} · ⌃⌥⇧{}", expr.label(), i + 1))
+                        .on_hover_text(format!("{} · Ctrl+Option+Shift+{}", expr.label(), i + 1))
                         .clicked()
                     {
                         let _ = variant;
@@ -616,14 +648,11 @@ impl HoodTuberApp {
         });
 
         widgets::section_card(ui, Some("ACTIONS"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                if let Some((_, m)) = &active {
-                    self.draw_package_actions(ui, m);
-                }
-            });
+            if let Some((_, m)) = &active {
+                self.draw_package_actions(ui, m);
+            }
             let hint = if self.hotkey_notice.is_empty() {
-                "Global hotkeys: ⌃⌥1–9 actions, ⌃⌥⇧1–7 expressions."
+                "Hotkeys: Ctrl+Option+number for actions, add Shift for expressions."
             } else {
                 &self.hotkey_notice
             };
@@ -1331,6 +1360,7 @@ fn spawn_render_thread(
             );
             loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
             let mut hotkey_at = Instant::now();
+            let mut snapshots: Vec<mpsc::Sender<Result<Vec<u8>, String>>> = Vec::new();
             let mut lights = [0.0f32; 19];
             // What the avatar shows; follows `lights` softly so that changing scenes do not flicker.
             let mut shown_lights = [0.0f32; 19];
@@ -1345,8 +1375,62 @@ fn spawn_render_thread(
                 let frame_start = Instant::now();
 
                 while let Ok(msg) = rx_cmd.try_recv() {
-                    hotkey_at = Instant::now();
+                    if matches!(msg, RenderMsg::SetExpression(_) | RenderMsg::Action(_)) {
+                        hotkey_at = Instant::now();
+                    }
+                    // A command line request is turned into the same message a button sends.
+                    let msg = match msg {
+                        RenderMsg::Play(name, reply) => {
+                            let m = res.scene.manifest.clone();
+                            let same = |s: &str| s.eq_ignore_ascii_case(&name);
+                            let action = m.actions.iter().position(|a| {
+                                same(&a.label) || a.signal.as_deref().is_some_and(same)
+                            });
+                            let expression = m
+                                .expressions
+                                .iter()
+                                .copied()
+                                .find(|e| same(&format!("{e:?}")));
+                            let outcome = match (action, expression) {
+                                (Some(_), _) if !anim_cfg.running => {
+                                    Err("Animation is paused".to_owned())
+                                }
+                                (Some(i), _) => Ok((
+                                    RenderMsg::Action(i),
+                                    match m.actions[i].action {
+                                        Some(LiveAction::LookAtCamera | LiveAction::BurstTyping) => {
+                                            "toggled; play it again to switch back"
+                                        }
+                                        _ if m.actions[i].toggle => {
+                                            "toggled; play it again to switch back"
+                                        }
+                                        _ => "started",
+                                    },
+                                )),
+                                (None, Some(e)) => Ok((
+                                    RenderMsg::SetExpression(e),
+                                    "stays until another expression, e.g. Neutral",
+                                )),
+                                (None, None) => {
+                                    Err(format!("This model has no action or expression {name}"))
+                                }
+                            };
+                            match outcome {
+                                Ok((message, note)) => {
+                                    let _ = reply.send(Ok(note.to_owned()));
+                                    message
+                                }
+                                Err(error) => {
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            }
+                        }
+                        other => other,
+                    };
                     match msg {
+                        RenderMsg::Play(..) => {}
+                        RenderMsg::Snapshot(reply) => snapshots.push(reply),
                         RenderMsg::SetExpression(e) => {
                             if res.scene.manifest.expressions.contains(&e) {
                                 anim.set_expression(e);
@@ -1454,11 +1538,19 @@ fn spawn_render_thread(
                     }
                 }
 
+                // Read back from the scene, so a new or reloaded model starts with all off.
+                bridge.live.lock().unwrap().toggled = res.scene.graph.toggled();
+
                 let visible = bridge.window_visible.load(Ordering::Relaxed);
                 let clients = res.has_syphon_clients();
                 bridge.syphon_clients.store(clients, Ordering::Relaxed);
 
-                if visible || clients {
+                let awake = bridge
+                    .awake_until
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|t| Instant::now() < t);
+                if visible || clients || awake {
                     let dt = frame_start
                         .duration_since(last_tick)
                         .as_secs_f32()
@@ -1514,6 +1606,12 @@ fn spawn_render_thread(
                         anim_cfg.auto_arms,
                     );
                     res.render_and_publish(&device, &queue, &uniforms);
+                    // Only now does the picture contain everything requested before it.
+                    for reply in snapshots.drain(..) {
+                        let pixels =
+                            crate::engine::offline::read_pixels(&res, &device, &queue);
+                        let _ = reply.send(pixels.map_err(|e| format!("{e:#}")));
+                    }
 
                     let target_fps = bridge.target_fps.load(Ordering::Relaxed).max(1) as u64;
                     let frame_time = Duration::from_micros(1_000_000 / target_fps);

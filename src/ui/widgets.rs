@@ -204,6 +204,106 @@ pub fn action_button(ui: &mut Ui, label: &str, variant: ButtonVariant) -> egui::
     resp
 }
 
+/// One cell of the action grid. All cells share size and layout: a mark on the
+/// left (a tick box for switches, a play triangle for one-shots), the label and
+/// the hotkey. `state` is `Some` for actions that stay on.
+pub fn action_tile(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    hotkey: Option<&str>,
+    state: Option<bool>,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 36.0), Sense::click());
+    let on = state == Some(true);
+    resp.widget_info(|| match state {
+        Some(on) => {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
+        }
+        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label),
+    });
+    let painter = ui.painter();
+    let fill = if on {
+        theme::ACCENT_TINT
+    } else if resp.is_pointer_button_down_on() {
+        theme::CARD_BORDER
+    } else {
+        theme::BG_BUTTON
+    };
+    let edge = if on || resp.hovered() {
+        theme::ACCENT_FILL
+    } else {
+        theme::CARD_BORDER
+    };
+    painter.rect(
+        rect,
+        theme::BUTTON_RADIUS,
+        fill,
+        Stroke::new(1.0_f32, edge),
+        egui::StrokeKind::Inside,
+    );
+
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::vec2(15.0, 15.0),
+    );
+    let at = |x: f32, y: f32| mark.min + egui::vec2(x, y);
+    match state {
+        Some(on) => {
+            let (fill, border) = if on {
+                (theme::ACCENT_FILL, theme::ACCENT_FILL)
+            } else {
+                (Color32::TRANSPARENT, theme::TEXT_MUTED)
+            };
+            painter.rect(
+                mark,
+                CornerRadius::same(4),
+                fill,
+                Stroke::new(1.5_f32, border),
+                egui::StrokeKind::Inside,
+            );
+            if on {
+                painter.add(egui::Shape::line(
+                    vec![at(3.5, 7.8), at(6.3, 10.6), at(11.5, 4.6)],
+                    Stroke::new(2.0_f32, theme::ON_ACCENT),
+                ));
+            }
+        }
+        None => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(4.5, 3.0), at(12.0, 7.5), at(4.5, 12.0)],
+                theme::TEXT_MUTED,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    let mut right = rect.right() - 10.0;
+    if let Some(key) = hotkey {
+        let font = egui::FontId::proportional(11.0);
+        let key = painter.layout_no_wrap(key.to_owned(), font, theme::TEXT_MUTED);
+        right -= key.size().x;
+        let origin = egui::pos2(right, rect.center().y - key.size().y / 2.0);
+        painter.galley(origin, key, theme::TEXT_MUTED);
+        right -= 6.0;
+    }
+    let left = rect.left() + 32.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        egui::FontId::proportional(12.5),
+        theme::TEXT_PRIMARY,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
+    let text = painter.layout_job(job);
+    let origin = egui::pos2(left, rect.center().y - text.size().y / 2.0);
+    painter.galley(origin, text, theme::TEXT_PRIMARY);
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(label)
+}
+
 /// Compact pill badge with optional status dot.
 pub fn badge(ui: &mut Ui, tone: BadgeTone, label: &str, with_dot: bool) {
     let (bg, fg, dot) = match tone {

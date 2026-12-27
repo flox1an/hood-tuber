@@ -60,7 +60,7 @@ def motion(actions, lights=None):
     return {"fps": 60, "steps": steps}
 
 (root / "motion-starlight.json").write_text(json.dumps(motion(["Sleeve motion"]), indent=1) + "\n")
-(root / "motion-panda.json").write_text(json.dumps(motion(["Raise paw", "Raise paw"]), indent=1) + "\n")
+(root / "motion-panda.json").write_text(json.dumps(motion(["Dance", "Dance"]), indent=1) + "\n")
 (root / "motion-hoodie.json").write_text(json.dumps(motion(["Fast typing"], warm_cool), indent=1) + "\n")
 
 def showcase(actions):
@@ -69,5 +69,5 @@ def showcase(actions):
         steps.append({"frames": 190, "every": 2, "action": name})
     return {"fps": 60, "steps": steps}
 
-(root / "showcase-panda.json").write_text(json.dumps(showcase(["Raise paw", "Wave", "Both paws", "Paws together", "Paw to face", "Wave"]), indent=1) + "\n")
+(root / "showcase-panda.json").write_text(json.dumps(showcase(["Dance", "Wave", "Both paws", "Paws together", "Paw to face", "Wave"]), indent=1) + "\n")
 (root / "showcase-starlight.json").write_text(json.dumps(showcase(["Nod yes", "Hair flip", "Sleeve motion", "Hair flip", "Sleeve motion"]), indent=1) + "\n")

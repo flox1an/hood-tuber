@@ -42,12 +42,12 @@
   {
    "frames": 200,
    "every": 2,
-   "action": "Raise paw"
+   "action": "Dance"
   },
   {
    "frames": 200,
    "every": 2,
-   "action": "Raise paw"
+   "action": "Dance"
   },
   {
    "frames": 90,

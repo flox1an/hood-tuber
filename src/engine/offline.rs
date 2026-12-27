@@ -1,4 +1,4 @@
-pub(super) fn read_pixels(
+pub(crate) fn read_pixels(
     gpu: &AvatarGpuResources,
     device: &Device,
     queue: &Queue,
@@ -81,7 +81,7 @@ struct Step {
     lights: [f32; 19],
 }
 
-fn write_png(path: &Path, rgba: &mut [u8]) -> Result<Value> {
+pub(crate) fn write_png(path: &Path, rgba: &mut [u8]) -> Result<Value> {
     let mut visible = 0;
     let mut bounds = [OUTPUT_SIZE, OUTPUT_SIZE, 0, 0];
     for (i, c) in rgba.chunks_exact_mut(4).enumerate() {

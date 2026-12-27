@@ -47,11 +47,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let nod = u.motion0.y;
     let look = u.motion0.z;
     let contact = u.motion0.w;
-    let voice = clamp(u.motion1.y,0.0,1.0);
+    // Dance (outputs 7-10): body rock, head, bounce and how much joy is showing.
+    let rock = u.body.z;
+    let sway = u.body.w;
+    let hop = u.extra.y;
+    let joy = u.extra.z;
+    // A little smile while dancing; speech still opens the mouth further.
+    let voice = max(clamp(u.motion1.y,0.0,1.0), 0.45*joy);
     let breath = u.motion1.z;
     let neck = u.lip_neck.zw;
     // Keep the entire seated silhouette in view even with tilted ears.
     var p = (in.uv-0.5)*1320.0+627.0;
+    // The upper body rocks and bounces; bottom and foot soles follow only a little.
+    let seat = vec2<f32>(627.0,1110.0);
+    let still = p;
+    let lean = p-seat;
+    let tilt = -rock*0.085;
+    var moved = seat+vec2<f32>(cos(tilt)*lean.x-sin(tilt)*lean.y,sin(tilt)*lean.x+cos(tilt)*lean.y);
+    moved.x -= 16.0*rock;
+    moved.y = seat.y+(moved.y-seat.y)*(1.0+0.028*hop);
+    let soles = smoothstep(800.0,930.0,still.y)*smoothstep(80.0,170.0,abs(still.x-seat.x));
+    let free = (1.0-smoothstep(840.0,1060.0,still.y))*(1.0-soles);
+    p = mix(still,moved,mix(0.4,1.0,free));
+    // The sole on the side the panda leans to turns a touch that way.
+    let foot_side = select(-1.0,1.0,p.x>seat.x);
+    let foot = vec2<f32>(seat.x+foot_side*252.0,1085.0);
+    let toe = p-foot;
+    let twist = -foot_side*max(foot_side*rock,0.0)*0.022*(1.0-smoothstep(125.0,215.0,length(toe)));
+    p = foot+vec2<f32>(cos(twist)*toe.x-sin(twist)*toe.y,sin(twist)*toe.x+cos(twist)*toe.y);
     let dx = p.x-neck.x;
     let side = select(-1.0,1.0,dx>0.0);
     let x = abs(dx);
@@ -69,10 +92,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     p.y += paw*tap*(11.0+14.0*band(x,75.0,277.0));
     p.x += paw*side*tap*(4.0+0.052*(y-809.0));
 
-    let a = head*0.064*skull;
+    let a = (head*0.064+sway*0.13)*skull;
     let r = p-neck;
     p = neck+vec2<f32>(cos(a)*r.x-sin(a)*r.y,sin(a)*r.x+cos(a)*r.y);
-    p -= skull*vec2<f32>(head*9.0,11.0*nod-raise);
+    p -= skull*vec2<f32>(head*9.0+sway*16.0,11.0*nod+9.0*hop-raise);
     let ear = select(u.ears_paws.x,u.ears_paws.y,dx>0.0);
     let local = vec2<f32>(abs(p.x-neck.x)-308.0,p.y-175.0);
     let ear_mask = band(length(local/vec2<f32>(152.0,171.0)),0.78,1.19)

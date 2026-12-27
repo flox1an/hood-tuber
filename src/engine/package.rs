@@ -63,6 +63,10 @@ pub struct Button {
     pub alternate: bool,
     #[serde(default)]
     pub automatic: bool,
+    /// A signal action that stays on until it is triggered again. `duration`
+    /// is then only the optional time it takes to fade in or out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub toggle: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -250,7 +254,10 @@ impl Manifest {
         for a in &self.actions {
             ensure!(
                 a.action.is_some() != a.signal.is_some()
-                    && (a.signal.is_none() || (0.05..=60.).contains(&a.duration)),
+                    && (a.signal.is_none()
+                        || (a.toggle && a.duration == 0.)
+                        || (0.05..=60.).contains(&a.duration))
+                    && (!a.toggle || a.signal.is_some()),
                 "Invalid action {}",
                 a.label
             );

@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "name": "Red Duck",
+  "description": "Small puzzled red duck that flaps its wings, waddles and dances.",
+  "icon": "icon.png",
+  "keyboard": true,
+  "ambient": false,
+  "armLabel": "Wings",
+  "breathLabel": "Breathing",
+  "actions": [
+    {
+      "label": "Look at camera",
+      "action": "LookAtCamera"
+    },
+    {
+      "label": "Wink",
+      "action": "Wink"
+    },
+    {
+      "label": "Nod yes",
+      "action": "NodYes"
+    },
+    {
+      "label": "Flap wings",
+      "signal": "flap",
+      "duration": 1.8,
+      "automatic": true
+    },
+    {
+      "label": "Confused",
+      "signal": "puzzle",
+      "duration": 3.2
+    },
+    {
+      "label": "Bob tuft",
+      "signal": "bounce",
+      "duration": 1.4,
+      "automatic": true
+    },
+    {
+      "label": "Waddle",
+      "signal": "wobble",
+      "toggle": true
+    },
+    {
+      "label": "Dance",
+      "signal": "dance",
+      "toggle": true
+    }
+  ],
+  "controls": [
+    {
+      "id": "flap",
+      "label": "Wing flap",
+      "min": 0,
+      "max": 1.5,
+      "default": 1
+    },
+    {
+      "id": "tuft",
+      "label": "Tuft swing",
+      "min": 0,
+      "max": 2,
+      "default": 1
+    }
+  ],
+  "nodes": [
+    {
+      "id": "bob",
+      "input": "5 breath * 2 mouth * +",
+      "hz": 2.4,
+      "damping": 0.68
+    },
+    {
+      "id": "wingL",
+      "input": "flap 2 * 1 min time 21 * sin 0.5 * 0.5 + * 0.05 breath * + ctl.flap * dance time 6 * sin 0.35 * 0.35 + * +",
+      "hz": 7,
+      "damping": 0.7
+    },
+    {
+      "id": "wingR",
+      "input": "flap 2 * 1 min time 21 * sin 0.5 * 0.5 + * 0.05 breath * + ctl.flap * dance time 6 * sin -0.35 * 0.35 + * +",
+      "hz": 6.4,
+      "damping": 0.7
+    },
+    {
+      "id": "tuftS",
+      "input": "bounce time 17 * sin * 1.3 * head -0.6 * + nod 0.5 * + mouth 0.15 * + ctl.tuft * dance time 12 * sin * 0.7 * +",
+      "hz": 3.6,
+      "damping": 0.18
+    },
+    {
+      "id": "puzzled",
+      "input": "puzzle 2.6 * 1 min",
+      "hz": 2.6,
+      "damping": 0.62
+    },
+    {
+      "id": "tap",
+      "input": "left right -"
+    },
+    {
+      "id": "tapRest",
+      "input": "tap",
+      "hz": 0.6,
+      "damping": 1
+    },
+    {
+      "id": "wad",
+      "input": "wobble time 9 * sin * tap tapRest - 1.8 * + dance time 6 * sin * 0.8 * + -1 max 1 min",
+      "hz": 5,
+      "damping": 0.8
+    },
+    {
+      "id": "hop",
+      "input": "dance time 6 * sin sq *",
+      "hz": 6,
+      "damping": 0.8
+    },
+    {
+      "id": "slide",
+      "input": "dance time 3 * sin *",
+      "hz": 3,
+      "damping": 0.9
+    }
+  ],
+  "outputs": [
+    "wingL",
+    "wingR",
+    "tuftS",
+    "puzzled",
+    "bob",
+    "wink",
+    "wad",
+    "brow",
+    "hop",
+    "slide",
+    "form"
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "image": "atlas.png",
+      "shader": "avatar.wgsl"
+    }
+  ]
+}

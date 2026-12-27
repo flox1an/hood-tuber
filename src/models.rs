@@ -183,20 +183,117 @@ pub fn seed(bundled: &Path, file: &Path) -> Result<()> {
         } else if seeded.is_some() && !temp.exists() {
             continue;
         }
-        // Copy beside the target first, so that an interrupted copy never looks complete.
-        let _ = fs::remove_dir_all(&temp);
-        copy(&from, &temp)?;
-        if to.exists() {
-            // Kept, not deleted: it may hold work files the comparison ignores.
-            let old = file.with_file_name("replaced");
-            fs::create_dir_all(&old)?;
-            let stamp = std::time::UNIX_EPOCH.elapsed()?.as_millis();
-            fs::rename(&to, old.join(format!("{id}-{stamp}")))?;
-        }
-        fs::rename(temp, to)?;
+        install(&from, file, &id)?;
         ledger.insert(id, new.into());
     }
     store(&ledger_file, &Value::Object(ledger))
+}
+
+/// Puts the shipped version of a character into the library.
+fn install(from: &Path, file: &Path, id: &str) -> Result<()> {
+    // Copy beside the target first, so that an interrupted copy never looks complete.
+    let temp = models_dir(file).join(format!(".{id}.new"));
+    let _ = fs::remove_dir_all(&temp);
+    copy(from, &temp)?;
+    swap(&temp, file, id)
+}
+
+/// Moves a prepared folder into place. A version already there goes to `replaced/`, never
+/// deleted: it may hold work files the comparison ignores.
+fn swap(staged: &Path, file: &Path, id: &str) -> Result<()> {
+    let to = models_dir(file).join(id);
+    let mut backup = None;
+    if to.exists() {
+        let old = file.with_file_name("replaced");
+        fs::create_dir_all(&old)?;
+        let stamp = std::time::UNIX_EPOCH.elapsed()?.as_millis();
+        let path = old.join(format!("{id}-{stamp}"));
+        fs::rename(&to, &path)?;
+        backup = Some(path);
+    }
+    if let Err(error) = fs::rename(staged, &to) {
+        if let Some(path) = backup {
+            fs::rename(path, &to)?;
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// The folder in the library with this name, ignoring case as macOS does.
+fn existing(file: &Path, id: &str) -> Option<String> {
+    fs::read_dir(models_dir(file))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|name| name.eq_ignore_ascii_case(id))
+}
+
+/// Builds a character in a hidden folder of its own, so that a running app never sees half of it.
+fn stage(file: &Path, id: &str, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let root = models_dir(file);
+    fs::create_dir_all(&root)?;
+    let temp = root.join(format!(".cli-{id}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir(&temp)?;
+    let result = build(&temp).and_then(|()| swap(&temp, file, id));
+    let _ = fs::remove_dir_all(&temp);
+    result
+}
+
+/// Installs a character folder built elsewhere and returns its id. `check` sees the exact copy
+/// that will be installed.
+pub fn add(
+    file: &Path,
+    source: &Path,
+    replace: bool,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<String> {
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(safe_id)
+        .ok_or_else(|| anyhow::anyhow!("Invalid folder name"))?;
+    ensure!(source.join("character.json").is_file(), "No character.json in {name}");
+    let id = match existing(file, name) {
+        Some(id) => {
+            ensure!(replace, "{id} already exists; use --replace");
+            ensure!(
+                fs::canonicalize(models_dir(file).join(&id))? != source,
+                "That folder is already installed"
+            );
+            id
+        }
+        None => name.to_owned(),
+    };
+    stage(file, &id, |temp| {
+        copy(source, temp)?;
+        check(temp)
+    })?;
+    Ok(id)
+}
+
+/// Whether a shipped original exists and the library copy differs from it.
+pub fn differs_from_shipped(bundled: &Path, file: &Path, id: &str) -> bool {
+    let (Ok(to), Some(_)) = (folder(file, id), safe_id(id)) else {
+        return false;
+    };
+    let from = bundled.join(id);
+    from.join("character.json").is_file()
+        && matches!((digest(&from), digest(&to)), (Ok(a), Ok(b)) if a != b)
+}
+
+/// Brings a shipped character back to its original, discarding local changes.
+pub fn reset(bundled: &Path, file: &Path, id: &str) -> Result<()> {
+    let id = safe_id(id).ok_or_else(|| anyhow::anyhow!("Invalid character name"))?;
+    ensure!(
+        bundled.join(id).join("character.json").is_file(),
+        "This character has no shipped original"
+    );
+    install(&bundled.join(id), file, id)?;
+    // Records the new content, so that later updates arrive again.
+    seed(bundled, file)
 }
 
 /// Imports a PNG as a simple character and returns its id.
@@ -204,19 +301,16 @@ pub fn import(file: &Path, filename: &str, bytes: &[u8]) -> Result<String> {
     let name = safe_model_name(filename)
         .ok_or_else(|| anyhow::anyhow!("The file name must end in .png"))?;
     let id = name[..name.len() - 4].trim();
-    let path = folder(file, id)?;
-    let root = models_dir(file);
-    fs::create_dir_all(&root)?;
+    folder(file, id)?;
     ensure!(
-        !fs::read_dir(&root)?
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(id)),
+        existing(file, id).is_none(),
         "Name already in use. Rename your PNG first."
     );
     check_png(bytes)?;
-    fs::create_dir(&path)?;
-    fs::write(path.join("avatar.png"), bytes)?;
-    complete(&path, id)?;
+    stage(file, id, |dir| {
+        fs::write(dir.join("avatar.png"), bytes)?;
+        complete(dir, id)
+    })?;
     Ok(id.to_owned())
 }
 
@@ -261,7 +355,15 @@ pub fn scan(file: &Path) -> Result<Vec<Value>> {
     Ok(packages(&root)
         .into_iter()
         .filter_map(|id| match package::read(&root.join(&id)) {
-            Ok(m) => Some(json!({"id":id,"name":m.name,"description":m.description})),
+            Ok(m) => {
+                let picture = m.icon.as_deref().unwrap_or("avatar.png");
+                let stamp = fs::metadata(root.join(&id).join(picture))
+                    .and_then(|f| f.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as u64);
+                Some(json!({"id":id,"name":m.name,"description":m.description,"stamp":stamp}))
+            }
             Err(error) => {
                 eprintln!("Skipping {id}: {error:#}");
                 None
@@ -334,6 +436,15 @@ mod tests {
         fs::remove_dir_all(folder(&file, "b").unwrap()).unwrap();
         seed(&source, &file).unwrap();
         assert!(!folder(&file, "b").unwrap().exists());
+        // Reset restores an edited character, and it receives updates again.
+        assert!(differs_from_shipped(&source, &file, "a"));
+        reset(&source, &file, "a").unwrap();
+        assert!(!differs_from_shipped(&source, &file, "a"));
+        assert_eq!(fs::read(folder(&file, "a").unwrap().join("avatar.png")).unwrap(), [2]);
+        fs::write(source.join("a/avatar.png"), [3]).unwrap();
+        seed(&source, &file).unwrap();
+        assert_eq!(fs::read(folder(&file, "a").unwrap().join("avatar.png")).unwrap(), [3]);
+        assert!(reset(&source, &file, "Me").is_err());
         // Broken folders are skipped, PNGs can be imported once.
         fs::create_dir_all(models_dir(&file).join("broken")).unwrap();
         fs::write(models_dir(&file).join("broken/character.json"), "{").unwrap();
@@ -344,6 +455,14 @@ mod tests {
         assert_eq!(resolve(&found, "me").as_deref(), Some("Me"));
         assert_eq!(resolve(&found, "gone").as_deref(), Some("Me"));
         assert_eq!(found.len(), 2);
+        // Installing checks the copy and keeps the previous version.
+        let built = dir.join("built/Me");
+        copy(&folder(&file, "Me").unwrap(), &built).unwrap();
+        assert!(add(&file, &built, false, |_| Ok(())).is_err());
+        assert!(add(&file, &built, true, |_| anyhow::bail!("broken")).is_err());
+        assert!(folder(&file, "Me").unwrap().join("character.json").is_file());
+        assert_eq!(add(&file, &built, true, |_| Ok(())).unwrap(), "Me");
+        assert_eq!(scan(&file).unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap()
     }
 }

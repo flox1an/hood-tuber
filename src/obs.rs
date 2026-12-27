@@ -196,18 +196,20 @@ fn placement(items: &Value, s: &Value, scene: &str, local: &HashSet<String>) -> 
         .iter()
         .filter(|i| i["sourceName"] == s["obsSource"])
         .collect();
-    let browsers: Vec<_> = visible
+    let avatar_candidates: Vec<_> = visible
         .iter()
-        .filter(|i| i["inputKind"] == "browser_source")
+        .filter(|i| matches!(i["inputKind"].as_str(), Some("syphon-input" | "browser_source")))
         .collect();
-    let mut av: Vec<_> = browsers
+    let mut av: Vec<_> = avatar_candidates
         .iter()
         .filter(|i| i["sourceName"] == s["avatarName"])
+        .copied()
         .collect();
     if av.is_empty() {
-        av = browsers
+        av = avatar_candidates
             .iter()
             .filter(|i| local.contains(text(i, "sourceName")))
+            .copied()
             .collect()
     }
     let b = if bg.len() == 1 {
@@ -335,15 +337,10 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
                ask(&mut ws,"CreateInput","create_avatar",json!({
                 "sceneName":scene,
                 "inputName":source_name,
-                "inputKind":"browser_source",
+                "inputKind":"syphon-input",
                 "inputSettings":{
-                 "url":a.url("avatar"),
-                 "width":1120,
-                 "height":1120,
-                 "fps":60,
-                 "fps_custom":true,
-                 "shutdown":false,
-                 "restart_when_active":false
+                 "allow_transparency":true,
+                 "server":"Hoodie Avatar"
                 },
                 "sceneItemEnabled":true
                })).await?;
@@ -355,7 +352,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               let name=text(&s,"avatarName");
               let source_name=if name.is_empty(){"Avatar"}else{name};
               if ok{
-               a.report(json!({"sourceFeedback":format!("Created \"{source_name}\" in scene \"{scene}\" (1120 × 1120, 60 FPS).")}));
+               a.report(json!({"sourceFeedback":format!("Created Syphon source \"{source_name}\" in scene \"{scene}\" (transparency enabled).")}));
                checked.clear();
                list(&mut ws).await?;
                if !scene.is_empty(){ask(&mut ws,"GetSceneItemList","items",json!({"sceneName":scene})).await?}

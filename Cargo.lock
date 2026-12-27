@@ -1559,6 +1559,7 @@ dependencies = [
  "base64 0.22.1",
  "bytemuck",
  "eframe",
+ "foreign-types",
  "futures-util",
  "objc",
  "plist",

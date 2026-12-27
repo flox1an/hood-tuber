@@ -1,4 +1,6 @@
 use crate::engine::animation::Pose;
+#[cfg(target_os = "macos")]
+use crate::output::{syphon::SyphonOutput, AvatarOutput};
 use anyhow::{ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu;
@@ -131,15 +133,23 @@ pub fn decode_avatar_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<u8>)> {
     Ok((w, h, rgba, rim))
 }
 
+pub const OUTPUT_SIZE: u32 = 1120;
+
 /// GPU resources stored in egui's PaintCallbackResources.
 pub struct AvatarGpuResources {
     pub pipeline_hoodie: wgpu::RenderPipeline,
     pub pipeline_portrait: wgpu::RenderPipeline,
+    pub offscreen_hoodie: wgpu::RenderPipeline,
+    pub offscreen_portrait: wgpu::RenderPipeline,
+    pub offscreen_tex: wgpu::Texture,
+    pub offscreen_view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
     pub uniform_buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub hoodie_shader: bool,
+    #[cfg(target_os = "macos")]
+    pub syphon: SyphonOutput,
 }
 
 impl AvatarGpuResources {
@@ -198,7 +208,7 @@ impl AvatarGpuResources {
             push_constant_ranges: &[],
         });
 
-        let make_pipeline = |label: &str, src: &str| {
+        let make_pipeline = |label: &str, src: &str, format: wgpu::TextureFormat| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -216,7 +226,7 @@ impl AvatarGpuResources {
                     module: &shader,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
+                        format,
                         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -230,9 +240,42 @@ impl AvatarGpuResources {
             })
         };
 
-        let pipeline_hoodie = make_pipeline("avatar_hoodie", include_str!("../shaders/avatar.wgsl"));
-        let pipeline_portrait =
-            make_pipeline("avatar_portrait", include_str!("../shaders/portrait.wgsl"));
+        let pipeline_hoodie =
+            make_pipeline("avatar_hoodie", include_str!("../shaders/avatar.wgsl"), target_format);
+        let pipeline_portrait = make_pipeline(
+            "avatar_portrait",
+            include_str!("../shaders/portrait.wgsl"),
+            target_format,
+        );
+
+        let offscreen_format = wgpu::TextureFormat::Bgra8Unorm;
+        let offscreen_hoodie = make_pipeline(
+            "avatar_hoodie_offscreen",
+            include_str!("../shaders/avatar.wgsl"),
+            offscreen_format,
+        );
+        let offscreen_portrait = make_pipeline(
+            "avatar_portrait_offscreen",
+            include_str!("../shaders/portrait.wgsl"),
+            offscreen_format,
+        );
+        let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("avatar_syphon_target"),
+            size: wgpu::Extent3d {
+                width: OUTPUT_SIZE,
+                height: OUTPUT_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: offscreen_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let offscreen_view = offscreen_tex.create_view(&Default::default());
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("avatar_sampler"),
@@ -254,15 +297,65 @@ impl AvatarGpuResources {
         let bind_group =
             Self::build_bind_group(device, queue, &bind_group_layout, &uniform_buffer, &sampler, png_bytes)?;
 
+        #[cfg(target_os = "macos")]
+        let syphon = SyphonOutput::new("Hoodie Avatar");
+
         Ok(Self {
             pipeline_hoodie,
             pipeline_portrait,
+            offscreen_hoodie,
+            offscreen_portrait,
+            offscreen_tex,
+            offscreen_view,
             bind_group_layout,
             sampler,
             uniform_buffer,
             bind_group,
             hoodie_shader: hoodie,
+            #[cfg(target_os = "macos")]
+            syphon,
         })
+    }
+
+    /// Renders the avatar to the transparent 1120x1120 offscreen texture and publishes it via Syphon.
+    pub fn render_and_publish(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("avatar_syphon_encoder"),
+        });
+        let pipeline = if self.hoodie_shader {
+            &self.offscreen_hoodie
+        } else {
+            &self.offscreen_portrait
+        };
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar_offscreen_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.offscreen_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(pipeline);
+            rpass.set_bind_group(0, &self.bind_group, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+        queue.submit(std::iter::once(encoder.finish()));
+        #[cfg(target_os = "macos")]
+        {
+            let _ = self.syphon.publish(device, queue, &self.offscreen_tex);
+        }
     }
 
     pub fn reload_model(

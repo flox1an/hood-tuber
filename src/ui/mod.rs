@@ -42,7 +42,7 @@ impl CallbackTrait for AvatarPaintCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
+        egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(res) = callback_resources.get_mut::<AvatarGpuResources>() {
@@ -50,6 +50,7 @@ impl CallbackTrait for AvatarPaintCallback {
                 let _ = res.reload_model(device, queue, bytes, hoodie);
             }
             queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+            res.render_and_publish(device, queue, egui_encoder);
         }
         Vec::new()
     }

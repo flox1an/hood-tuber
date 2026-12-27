@@ -74,6 +74,31 @@ def erase_brows(layer, reach=8):
                 out[j, x, :3] = mix[:3] / mix[3] if mix[3] > 1e-3 else 0
     return out
 
+def hang(art_earrings):
+    """Each earring reduced to chain, bead and star, moved under its ear lobe and pinned there by a stud."""
+    big = Image.new("RGBA", (1254 * 4, 1254 * 4), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    dark, gold_, light = (122, 66, 48, 255), (226, 178, 110, 255), (255, 236, 196, 255)
+    box = lambda cx, cy, rx, ry: [(cx - rx) * 4, (cy - ry) * 4, (cx + rx) * 4, (cy + ry) * 4]
+    out = np.zeros_like(art_earrings)
+    for drawn, lobe in ((511, 519), (752, 746)):
+        part = art_earrings.copy()
+        yy, xx = np.mgrid[0:1254, 0:1254]
+        part[..., 3] *= (yy >= 470) & (np.abs(xx - drawn) < 19)
+        out = np.where((np.roll(part, lobe - drawn, axis=1)[..., 3:] > 0), np.roll(part, lobe - drawn, axis=1), out)
+        for k in range(4):
+            cy, rx = 458 + k * 4.2, 2.4 if k % 2 == 0 else 1.3
+            d.ellipse(box(lobe, cy, rx + 0.8, 3.6), outline=dark, width=10)
+            d.ellipse(box(lobe, cy, rx + 0.2, 3.0), outline=gold_, width=5)
+        d.ellipse(box(lobe, 454, 4.0, 4.0), fill=dark)
+        d.ellipse(box(lobe, 454, 2.9, 2.9), fill=gold_)
+        d.ellipse(box(lobe - 0.9, 453.1, 1.1, 1.1), fill=light)
+    pins = np.asarray(big.resize((1254, 1254), Image.LANCZOS), np.float32) / 255
+    a = out[..., 3:] + pins[..., 3:] * (1 - out[..., 3:])
+    rgb = (out[..., :3] * out[..., 3:] + pins[..., :3] * pins[..., 3:] * (1 - out[..., 3:])) / np.maximum(a, 1e-6)
+    return np.dstack([rgb, a]).astype(np.float32)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     art, removed = despeckle(load(ROOT / "character/starlight/avatar.png"))
@@ -126,12 +151,16 @@ def main():
     def like(a, b, lo=0.06, hi=0.13):
         return 1 - smooth(lo, hi, blur(np.abs(a - b).max(axis=-1), 1.0))
 
-    skull_m = bald_solid * polygon([(455,105),(815,105),(815,420),(766,437),(742,478),(708,509),
-        (668,534),(634,544),(600,534),(560,509),(526,478),(502,437),(455,420)], 1.0)
+    # The head ends at the jaw line. The neck belongs to the body alone: a strip of it on
+    # the head would slide sideways against the neck below whenever the head tilts.
+    skull_m = bald_solid * polygon([(455,105),(815,105),(815,420),(766,437),(742,480),(707,499),
+        (682,511),(668,521),(634,539),(600,525),(584,515),(560,500),(526,480),(502,437),(455,420)], 1.0)
     # Scalp hair from the cap plate: everything outside the bald head is hair, inside
     # it whatever differs from bare skin. Holes where hair matches skin are closed.
     head_zone = 1 - smooth(600, 625, YY)
-    head_zone *= 1 - (np.abs(XX - 634) < 80) * (YY > 535)
+    # Beside the neck the hair thins out gradually: a straight cut would show as a line
+    # that turns with the head over the neck. The curtain holds the same hair below.
+    head_zone *= 1 - (1 - smooth(68, 104, np.abs(XX - 634))) * smooth(488, 535, YY)
     outside = cap_solid * (1 - morph(bald_solid, 2))
     inside = smooth(0.025, 0.06, blur(np.abs(cap_rgb - plate).max(axis=-1), 0.8)) * cap_solid
     cap_m = np.clip(np.maximum(outside, inside) * head_zone, 0, 1)
@@ -175,7 +204,7 @@ def main():
     A = art[..., 3]
     stack = Stack(art)
     pendants = stack.add(pendant_m)
-    earrings = stack.add(earrings_m)
+    earrings = hang(stack.add(earrings_m))
     bows = stack.add(bows_m)
     locks = stack.add(locks_m)
 

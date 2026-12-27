@@ -71,7 +71,13 @@ fn ambient_light(c: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(min(rgb, vec3<f32>(1.0))*c.a, c.a);
 }
 
-fn sample_art(p:vec2<f32>) -> vec4<f32> {
+// The art ends at this row, and the figure stands on it: whatever the body does, the
+// lower edge stays level.
+const FLOOR: f32 = 1248.0;
+
+fn sample_art(at:vec2<f32>) -> vec4<f32> {
+    // A side that tips up is continued down to the floor with its last row.
+    let p = vec2<f32>(at.x, min(at.y, FLOOR-2.0));
     let c = textureSampleLevel(art_tex,samp,p/1254.0,0.0);
     let inside = all(p>=vec2<f32>(0.0)) && all(p<vec2<f32>(1254.0));
     return ambient_light(select(vec4<f32>(0.0),c,inside), p);
@@ -86,8 +92,42 @@ fn turn_about(p: vec2<f32>, pivot: vec2<f32>, angle: f32) -> vec2<f32> {
     return pivot + vec2<f32>(cos(angle)*r.x - sin(angle)*r.y, sin(angle)*r.x + cos(angle)*r.y);
 }
 
+// What moves a sleeve at screen point q. The pendants use it at their hook, so they never slide.
+fn sleeve_shift(q: vec2<f32>, neck_x: f32, arm_in: vec2<f32>, lift: f32, breath: f32) -> vec2<f32> {
+    let dx = q.x-neck_x;
+    let side = select(-1.0,1.0,dx>0.0);
+    let x = abs(dx);
+    let y = q.y;
+    let arm = select(arm_in.x,arm_in.y,dx>0.0);
+    let sleeve = band(x-(259.0+0.125*(y-700.0)),90.0,190.0)*smoothstep(790.0,962.0,y);
+    var d = vec2<f32>(-side*sleeve*(9.0*arm + 2.0*breath), sleeve*(11.0*arm + 2.0*breath)*band(y-1000.0,150.0,380.0));
+    // Dancing: the arms swing sideways with the body, fixed at the shoulder.
+    d.x -= u.hair.y*16.0*smoothstep(770.0,1050.0,y);
+    // Shrug: forearms come up and out, the shoulder joint stays.
+    let raise = lift*smoothstep(770.0,1000.0,y)*smoothstep(95.0,190.0,x);
+    d += vec2<f32>(-side*raise*14.0, raise*34.0);
+    return d;
+}
+
+// Torso and chest motion at screen point q, shared by every part.
+fn posture_shift(q: vec2<f32>, neck_x: f32, head: f32, breath: f32) -> vec2<f32> {
+    let dx = q.x-neck_x;
+    let torso = band(dx,225.0,320.0)*band(q.y-776.0,155.0,348.0);
+    let chest = band(q.y-865.0,55.0,165.0)*band(dx,145.0,225.0);
+    return vec2<f32>(-torso*(head*3.4+dx*0.006*breath) - chest*u.hair.z*16.0,
+        torso*u.body.z + chest*(2.1*breath + 3.1*u.body.w));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Cut by screen row (the picture is 1120 px): a layer's uv turns with the layer.
+    if in.pos.y > ((FLOOR-627.0)/1400.0+0.5)*1120.0 {
+        return vec4<f32>(0.0);
+    }
+    return shade(in);
+}
+
+fn shade(in: VsOut) -> vec4<f32> {
     let kind_id = i32(placement.params.x + 0.5);
     // Skull and torso follow the smoothed posture, not the raw head signal.
     let head = select(u.motion0.x, placement.signals.x, kind_id == 4 || kind_id == 2);
@@ -107,12 +147,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let y = p.y;
 
     // Shared posture: torso and breathing.
-    let torso = band(dx,225.0,320.0)*band(y-776.0,155.0,348.0);
-    let chest = band(y-865.0,55.0,165.0)*band(dx,145.0,225.0);
-    p.y += torso*u.body.z + chest*(2.1*breath + 3.1*u.body.w);
-    p.x -= torso*(head*3.4+dx*0.006*breath);
-    // Sideways inertia: the chest trails the torso and settles with a soft swing.
-    p.x -= chest*u.hair.z*16.0;
+    let rest_p = p;
+    p += posture_shift(rest_p, neck.x, head, breath);
 
     let hair = smoothstep(197.0,365.0,x)*smoothstep(200.0,590.0,y);
 
@@ -140,27 +176,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p.y += placement.signals.y*9.0*band(abs(dx)-215.0,50.0,120.0)*band(y-700.0,70.0,190.0);
     }
     if kind == 3 {
-        let arm = select(u.body.x,u.body.y,dx>0.0);
-        let sleeve = band(x-(259.0+0.125*(y-700.0)),90.0,190.0)*smoothstep(790.0,962.0,y);
-        p.x -= side*sleeve*(9.0*arm + 2.0*breath);
-        p.y += sleeve*(11.0*arm + 2.0*breath)*band(y-1000.0,150.0,380.0);
-        // Dancing: the arms swing sideways with the body, fixed at the shoulder.
-        p.x -= u.hair.y*16.0*smoothstep(770.0,1050.0,y);
-        // The loose hem trails the arm.
-        let hem = smoothstep(930.0,1220.0,y);
+        p += sleeve_shift(rest_p, neck.x, u.body.xy, s.w, breath);
+        // The loose hem trails the arm, below the hooks of the pendants.
+        let hem = smoothstep(990.0,1230.0,y);
         p.x -= hem*(select(s.x,s.y,dx>0.0) - s.z)*11.0;
-        // Shrug: forearms come up and out, the shoulder joint stays.
-        let raise = s.w*smoothstep(770.0,1000.0,y)*smoothstep(95.0,190.0,abs(dx));
-        p.y += raise*34.0;
         // The art stops around row 1248; its last rows are soft. Where a lifted sleeve would show that cut,
         // the cloth continues: mirrored there, sheared to keep the folds running
         // down and outward.
         let over = p.y-1243.0;
-        if y<1249.0 && over>0.0 {
+        if over>0.0 {
             p.y = 1243.0-over;
             p.x -= side*over*0.45;
         }
-        p.x -= side*raise*14.0;
     }
 
     // Shared posture: head turn and face parallax, tapering into the body.
@@ -218,28 +245,53 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p = turn_about(p, pivot, w*(0.16*(bow - s.z) + 0.012*bow*side));
     }
     if kind == 7 {
-        let pivot = vec2<f32>(select(515.0,752.0,dx>0.0),452.0);
-        p = turn_about(p, pivot, clamp(0.55*(s.x - s.y),-0.45,0.45)*smoothstep(0.0,14.0,p.y-pivot.y));
+        // Pinned by the stud in the ear lobe.
+        // One layer per ear (params.y: -1 left, 1 right). Signals: swing, head roll,
+        // and the head turn and nod the skull uses, so the hook rides the lobe exactly.
+        let ear = placement.params.y;
+        if ear*dx<0.0 {
+            return vec4<f32>(0.0);
+        }
+        let pivot = vec2<f32>(select(519.0,746.0,ear>0.0),454.0);
+        var hook = pivot;
+        var carry = vec2<f32>(0.0);
+        for (var i = 0; i < 3; i++) {
+            let across = clamp((hook.x-neck.x)/170.0,-1.0,1.0);
+            let face = band(hook.x-neck.x,106.0,201.0)*band(hook.y-394.0,83.0,177.0);
+            carry = vec2<f32>(-s.z*26.0*(1.0-across*across), -face*(nod*1.5 + s.w*7.0));
+            hook = pivot - carry;
+        }
+        p = rest_p + carry;
+        // Rigid and hanging from the lobe: undo the head roll, then swing.
+        // A soft limit keeps a resonating swing from reaching the horizontal.
+        let swing = 0.5*tanh(s.x/0.5);
+        let angle = 0.01745*s.y + swing;
+        p = turn_about(p, pivot, angle*smoothstep(0.0,4.0,p.y-pivot.y));
     }
     if kind == 8 {
         if y > 780.0 && x < 160.0 {
             return vec4<f32>(0.0);
         }
         var pivot = vec2<f32>(634.0,652.0);
-        var angle = 0.16*s.x;
-        if x > 120.0 {
+        var angle = 0.5*tanh(s.x/0.5);
+        let sleeve = x > 120.0;
+        if sleeve {
             pivot = vec2<f32>(select(387.0,869.0,dx>0.0),972.0);
-            let arm = select(s.z,s.w,dx>0.0);
-            // Hang from the moving sleeve, then swing.
-            p.x -= u.hair.y*16.0;
-            p.x -= side*9.0*arm;
-            p.y += 11.0*arm;
-            // Ride up with the sleeves during a shrug.
-            p.y += 34.0*s.y;
-            p.x -= side*14.0*s.y;
-            angle = 0.2*s.x - side*0.22*arm;
+            angle = 0.5*tanh(select(s.y,s.z,dx>0.0)/0.5);
         }
-        p = turn_about(p, pivot, clamp(angle,-0.4,0.4)*smoothstep(0.0,30.0,p.y-pivot.y));
+        // Each chain moves as one piece with the spot it is hooked to: find where
+        // that spot is on screen and take over its motion for the whole chain.
+        var hook = pivot;
+        var carry = vec2<f32>(0.0);
+        for (var i = 0; i < 3; i++) {
+            carry = posture_shift(hook, neck.x, head, breath);
+            if sleeve {
+                carry += sleeve_shift(hook, neck.x, u.body.xy, s.w, breath);
+            }
+            hook = pivot - carry;
+        }
+        p = rest_p + carry;
+        p = turn_about(p, pivot, clamp(angle,-0.6,0.6)*smoothstep(0.0,30.0,p.y-pivot.y));
     }
     if kind != 4 {
         return sample_art(p);

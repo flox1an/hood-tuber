@@ -197,6 +197,13 @@ fn main() -> Result<()> {
         println!("Running in headless mode. Press Ctrl+C to stop.");
         rt.block_on(server_task)??;
     } else {
+        println!("Press Ctrl+C in this terminal (or use the menu bar icon) to quit.");
+        rt.spawn(async {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                println!("\nShutting down Hoodie Avatar...");
+                std::process::exit(0);
+            }
+        });
         mac::menu(app, !cli.no_open && !cli.login);
     }
     Ok(())

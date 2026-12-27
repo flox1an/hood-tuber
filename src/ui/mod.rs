@@ -88,7 +88,7 @@ impl HoodieApp {
                 let mut renderer = wgpu_state.renderer.write();
                 let tex_id = renderer.register_native_texture(
                     &wgpu_state.device,
-                    &res.offscreen_view,
+                    &res.preview_view,
                     wgpu::FilterMode::Linear,
                 );
                 preview_tex = Some(tex_id);

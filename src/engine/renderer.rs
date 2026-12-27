@@ -161,6 +161,7 @@ pub struct AvatarGpuResources {
     pub offscreen_portrait: wgpu::RenderPipeline,
     pub offscreen_tex: wgpu::Texture,
     pub offscreen_view: wgpu::TextureView,
+    pub preview_view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
     pub uniform_buffer: wgpu::Buffer,
@@ -284,9 +285,14 @@ impl AvatarGpuResources {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &[wgpu::TextureFormat::Bgra8UnormSrgb],
         });
         let offscreen_view = offscreen_tex.create_view(&Default::default());
+        let preview_view = offscreen_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("avatar_preview_srgb_view"),
+            format: Some(wgpu::TextureFormat::Bgra8UnormSrgb),
+            ..Default::default()
+        });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("avatar_sampler"),
@@ -316,6 +322,7 @@ impl AvatarGpuResources {
             offscreen_portrait,
             offscreen_tex,
             offscreen_view,
+            preview_view,
             bind_group_layout,
             sampler,
             uniform_buffer,

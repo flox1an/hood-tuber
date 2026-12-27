@@ -5,6 +5,19 @@
 <title>Hoodie Avatar · Studio</title>
 <style>{{css}}</style>
 
+<dialog id="rigDialog" aria-labelledby="rigTitle">
+ <h2 id="rigTitle">Face points</h2>
+ <p class="hint">Drag the dots onto the picture. Place the mouth dot on the lip line between the corners. The neck is the pivot for head turns.</p>
+ <div id="rigBoard"><img draggable="false" alt="" id="rigArt">
+ <button data-point="left">L</button><button data-point="right">R</button><button data-point="mouth">M</button><button data-point="neck">N</button></div>
+ <p class="hint">L / R · Eyes as seen on screen　 M · Mouth　 N · Neck</p>
+ <label>Eye width<input type="range" min="5" max="250" id="eyeWidth"></label>
+ <label>Mouth width<input type="range" min="5" max="250" id="mouthWidth"></label>
+ <label>Smile curve<input type="range" min="-60" max="60" id="curve"></label>
+ <div class="rigRow"><label><input id="faceOn" type="checkbox"> Animate face</label><label>Eyelid color <input type="color" id="skin"></label></div>
+ <p id="rigFeedback" role="alert"></p>
+ <div class="rigRow"><button class="btn-secondary" id="cancelRig">Cancel</button><button class="btn-primary" id="saveRig">Save character</button></div>
+</dialog>
 <dialog id="cropDialog" aria-labelledby="cropTitle">
   <header>
     <div>
@@ -308,6 +321,7 @@
           <button type="button" id="uploadModelBtn" class="btn-secondary">Upload PNG</button>
           <button type="button" id="refreshModelsBtn" class="btn-subtle" title="Rescan models folder">↻</button>
         </div>
+        <div class="rigRow"><button id="editRig" disabled class="btn-secondary">Set face points</button><button id="openModels" class="btn-subtle">Open folder ↗</button></div>
         <input hidden type="file" id="modelFile" accept="image/png">
         <p class="hint" id="modelStatus">Add custom transparent PNGs here or drop them in <code>~/Library/Application Support/Hoodie Avatar/models/</code>.</p>
       </div>

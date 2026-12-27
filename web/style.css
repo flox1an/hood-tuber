@@ -97,7 +97,7 @@ a:hover { text-decoration: underline; }
   gap: 40px;
 }
 
-.stage {
+.studio .stage {
   position: sticky;
   top: 24px;
   min-width: 0;
@@ -114,7 +114,7 @@ a:hover { text-decoration: underline; }
   text-align: center;
 }
 
-#avatar, #backdrop {
+.studio #avatar, .studio #backdrop {
   width: min(100%, 66vh);
   display: block;
   margin: 0 auto;
@@ -687,7 +687,20 @@ button.full { width: 100%; }
 
 @media (max-width: 860px) {
   .studio main { grid-template-columns: 1fr; gap: 20px; }
-  .stage { position: static; }
-  #avatar, #backdrop { width: min(100%, 46vh); }
+  .studio .stage { position: static; }
+  .studio #avatar, .studio #backdrop { width: min(100%, 46vh); }
   .mast { flex-wrap: wrap; padding: 14px 0; margin-bottom: 16px; }
 }
+
+#rigDialog {width:min(500px,96vw);max-height:94vh;padding:22px;border:1px solid var(--border-strong);border-radius:18px;background:var(--surface);color:var(--text)}
+#rigDialog::backdrop {background:#060a12cc}
+#rigBoard {position:relative;width:min(42vh,100%);aspect-ratio:1;margin:14px auto;background:radial-gradient(#344765,#192334);border-radius:12px}
+#rigBoard img {width:100%;height:100%;object-fit:contain;pointer-events:none}
+#rigBoard button {position:absolute;transform:translate(-50%,-50%);border-radius:50%;touch-action:none;cursor:grab;height:22px;width:22px;padding:0;border:2px solid var(--mint);color:white;background:#09131991;line-height:16px;font-size:11px}
+#rigBoard button::before {content:"";pointer-events:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--guide,0px);height:calc(var(--guide,0px)*.65);border:1px dashed var(--mint);border-radius:50%}
+#rigBoard button[data-point=mouth]::before {height:4px}
+#rigDialog>label,.rigRow {display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px}
+#rigDialog input[type=range]{width:60%}
+#rigFeedback {color:var(--danger)}
+#modelStatus {overflow-wrap:anywhere}
+#ghost {object-fit:contain}

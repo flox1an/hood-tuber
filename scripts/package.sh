@@ -32,6 +32,8 @@ cp target/release/hoodie-avatar "$app/Contents/MacOS/hoodie-avatar.new"
 mv "$app/Contents/MacOS/hoodie-avatar.new" "$app/Contents/MacOS/hoodie-avatar"
 codesign --force --sign - --identifier local.hoodie-avatar "$app"
 codesign --verify --strict "$app"
-cp "$app/Contents/MacOS/hoodie-avatar" dist/hoodie-avatar.new
+cp target/release/hoodie-avatar dist/hoodie-avatar.new
+codesign --force --sign - --identifier local.hoodie-avatar dist/hoodie-avatar.new
+codesign --verify --strict dist/hoodie-avatar.new
 mv dist/hoodie-avatar.new dist/hoodie-avatar
 ditto -c -k --keepParent "$app" dist/Hoodie-Avatar-macOS.zip

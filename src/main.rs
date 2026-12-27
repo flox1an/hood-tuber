@@ -1,3 +1,4 @@
+mod models;
 #[macro_use]
 extern crate objc;
 mod config;
@@ -34,7 +35,6 @@ enum Action {
     Connect(String),
     Disconnect,
     Forget,
-    CreateSource,
 }
 
 impl App {
@@ -148,7 +148,7 @@ fn main() -> Result<()> {
     };
     listener.set_nonblocking(true)?;
     let (file, cfg) = config::load()?;
-    let initial_models = config::list_models(&file);
+    let initial_models = models::scan(&file)?;
     let (cmd, rx) = mpsc::unbounded_channel();
     let app = Arc::new(App {
         port: cli.port,

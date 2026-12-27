@@ -29,7 +29,9 @@ pub fn defaults() -> Value {
         "voiceEnabled": true,
         "model": "default"
     });
-    for key in ["head", "nod", "eyes", "blink", "mouth", "hood", "arms"] {
+    for key in [
+        "head", "nod", "eyes", "contact", "blink", "mouth", "hood", "arms",
+    ] {
         v[key] = json!(0);
         v[format!("auto{key}")] = json!(true);
     }
@@ -102,26 +104,6 @@ pub fn safe_model_name(name: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-pub fn list_models(file: &Path) -> Vec<String> {
-    let dir = models_dir(file);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if !path.is_file() {
-                return None;
-            }
-            let name = e.file_name().into_string().ok()?;
-            safe_model_name(&name)
-        })
-        .collect();
-    names.sort_by_key(|a| a.to_ascii_lowercase());
-    names
-}
-
 pub fn load() -> Result<(PathBuf, Value)> {
     let custom = env::var_os("HOODIE_DATA");
     let dir = custom.clone().map(PathBuf::from).unwrap_or_else(|| {
@@ -169,7 +151,10 @@ mod tests {
 
     #[test]
     fn model_names() {
-        assert_eq!(safe_model_name("my-avatar.png").as_deref(), Some("my-avatar.png"));
+        assert_eq!(
+            safe_model_name("my-avatar.png").as_deref(),
+            Some("my-avatar.png")
+        );
         assert!(safe_model_name("../secret.png").is_none());
         assert!(safe_model_name("avatar.jpg").is_none());
         assert!(safe_model_name("dir/file.png").is_none());

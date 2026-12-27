@@ -9,8 +9,10 @@ uniform float lighting;
 vec3 illumination(int i,float y){
  return mix(mix(lights[i],lights[i+1],smoothstep(.15,.45,y)),lights[i+2],smoothstep(.45,.75,y));
 }
-uniform float head,nod,eyes,blink,mouth,hood;
-uniform vec2 taps;
+uniform float head,nod,eyes,contact,blink,mouth,hood;
+uniform vec2 taps,leftEye,rightEye,lipCenter,neckPoint;
+uniform float eyeWidth,mouthWidth,curve,facial;
+uniform vec3 skin;
 float band(float x,float a,float b){return 1.-smoothstep(a,b,abs(x));}
 vec4 sampleArt(vec2 p){
  // Check the source coordinates after all motion, not the output rectangle.
@@ -28,7 +30,7 @@ void main(){
  float foreground=smoothstep(955.,958.,p.y)*(1.-smoothstep(2.,6.,outside));
  if(foreground>=1.){color=sampleArt(original);return;}
  float body=1.-smoothstep(935.,959.,p.y)*band(p.x-627.,274.,314.);
- float neck=1.-smoothstep(781.,957.,p.y);
+ float neck=1.-smoothstep(neckPoint.y-72.,neckPoint.y+104.,p.y);
  // Blend from a fixed collar to the sleeves. No left/right split at the chin.
  float dx=p.x-627.;
  float shoulder=smoothstep(155.,310.,abs(dx));
@@ -41,29 +43,46 @@ void main(){
  p.y+=breath*(4.+4.*(1.-neck))-stroke*17.;
  p.x-=breath*clamp(dx/310.,-1.,1.)*3.;
  p.x+=sign(dx)*stroke*(.66+5.*smoothstep(2.,36.,outside));
- vec2 r=p-vec2(627.,853.);
+ vec2 r=p-neckPoint;
  float angle=.034*head*neck;
- p=mat2(cos(angle),-sin(angle),sin(angle),cos(angle))*r+vec2(627.,853.);
+ p=mat2(cos(angle),-sin(angle),sin(angle),cos(angle))*r+neckPoint;
  p-=neck*vec2(head*10.,nod*10.);
  // Parallax inside the hood, with common local coordinates for facial features.
  float face=band(p.x-627.,270.,407.)*band(p.y-630.,168.,316.);
  p-=face*vec2(head*18.,nod*10.);
  vec2 q=p;
- float eyeX=p.x<627.?498.:759.;
- vec2 e=p-vec2(eyeX,646.);
- float eyeMask=band(e.x,48.,85.)*band(e.y,30.,56.);
- q.x-=eyes*10.*eyeMask;
- q.y-=nod*4.*eyeMask;
- float lip=(p.x-633.)/67.;
+ vec2 center=distance(p,leftEye)<distance(p,rightEye)?leftEye:rightEye;
+ float eyeX=center.x;
+ vec2 e=(p-center)*85./eyeWidth;
+ // The iris is a rigid disc behind the stationary eyelids.
+ vec2 home=vec2(eyeX<627.?1.:0.,eyeX<627.?-2.:-1.);
+ vec2 gazeOffset=vec2(eyes*8.,nod*1.5*(1.-contact)-5.*contact);
+ float lip=(p.x-lipCenter.x)/mouthWidth;
  float shape=max(0.,1.-lip*lip);
- float line=783.+17.*shape;
- float gap=mouth*shape;
+ float line=lipCenter.y+curve*shape;
+ float gap=facial*mouth*shape;
  float top=line-10.*gap, bottom=line+32.*gap;
  // Pull the original lip edges apart and follow the chin into the beard.
- float spread=(p.y<line?-10.:32.)*mouth*band(p.x-633.,12.,86.);
+ float spread=(p.y<line?-10.:32.)*facial*mouth*band(lip*67.,12.,86.);
  float falloff=p.y<line?27.:100.;
  q.y-=spread*band(p.y-line,0.,falloff);
  color=sampleArt(q);
+ if(facial>.5 && abs(e.x)<70. && abs(e.y)<60.){
+  vec2 iris=e-home;
+  vec2 moved=iris-gazeOffset;
+  float oldDisc=1.-smoothstep(55.,58.,length(iris));
+  float newDisc=1.-smoothstep(50.,52.,length(moved));
+  // Mask in eye space, not in moving iris coordinates.
+  float upper=-48.+.005*e.x*e.x;
+  float lower=(eyeX>627.?54.:52.)-.0055*e.x*e.x;
+  float aperture=smoothstep(upper,upper+6.,e.y)*(1.-smoothstep(lower-1.5,lower,e.y));
+  // Reconstruct only the part of the sclera uncovered by the disc.
+  vec3 sclera=mix(vec3(.57,.50,.53),vec3(1.,.968,.959),smoothstep(-40.,35.,e.y));
+  vec3 eye=mix(color.rgb,sclera,oldDisc);
+  vec2 src=center+(home+moved)*eyeWidth/85.;
+  eye=mix(eye,sampleArt(src).rgb,newDisc);
+  color.rgb=mix(color.rgb,eye,aperture*smoothstep(0.,1.,length(gazeOffset)));
+ }
  if(foreground>0.)color=mix(color,sampleArt(original),foreground);
  if(lighting>.001 && color.a>.01){
   float dist=texture(rim,q/1254.).r*85.;
@@ -87,7 +106,7 @@ void main(){
   lit+=vec3(.28)*smoothstep(.69,1.,luma)*peak;
   color.rgb=mix(color.rgb,min(lit,vec3(1.))*color.a,lighting*mask);
  }
- if(abs(lip)<1. && mouth>.005){
+ if(facial>.5 && abs(lip)<1. && mouth>.005){
   float opening=smoothstep(top-1.6,top+1.,p.y)*(1.-smoothstep(bottom-1.,bottom+1.6,p.y));
   vec3 inner=mix(vec3(.09,.022,.035),vec3(.31,.065,.09),smoothstep(top,top+38.,p.y));
   float tongue=smoothstep(bottom-13.*gap,bottom-9.*gap+.1,p.y)*band(lip,.24,.68);
@@ -96,16 +115,16 @@ void main(){
   inner=mix(inner,vec3(.065,.022,.022),1.-smoothstep(0.,3.,min(p.y-top,bottom-p.y)));
   color.rgb=mix(color.rgb,inner,opening);
  }
- if(blink>0. && abs(e.x)<105. && abs(e.y)<70.){
+ if(facial>.5 && blink>0. && abs(e.x)<105. && abs(e.y)<70.){
   float x=e.x*sign(eyeX-627.);
   float mask=band(length(vec2((x-2.)/85.,e.y/60.)),.88,1.08)*band(x-5.,73.,86.)*smoothstep(-60.,-48.,e.y);
   float lash=17.-.0036*x*x;
   float lid=mix(-64.,lash,blink);
   float lower=mix(63.,lash,blink);
   float cover=max(1.-smoothstep(lid-2.,lid+2.,e.y),smoothstep(lower-2.,lower+2.,e.y));
-  vec3 skin=mix(vec3(.58,.305,.2),vec3(1.,.795,.666),smoothstep(-52.,38.,e.y));
-  skin*=1.-.19*smoothstep(25.,90.,x);
-  color.rgb=mix(color.rgb,skin,mask*max(cover,smoothstep(.88,1.,blink)));
+  vec3 lidColor=skin/vec3(1.,.815686,.678431)*mix(vec3(.58,.305,.2),vec3(1.,.795,.666),smoothstep(-52.,38.,e.y));
+  lidColor*=1.-.19*smoothstep(25.,90.,x);
+  color.rgb=mix(color.rgb,lidColor,mask*max(cover,smoothstep(.88,1.,blink)));
   color.rgb=mix(color.rgb,vec3(.135,.057,.044),mask*band(x,62.,81.)*band(e.y-lid,3.,6.)*smoothstep(.1,.45,blink));
  }
 }

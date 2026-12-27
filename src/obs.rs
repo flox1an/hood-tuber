@@ -83,10 +83,6 @@ pub async fn run(app: Shared, rx: mpsc::UnboundedReceiver<Action>) {
                 }
                 continue;
             }
-            Action::CreateSource => {
-                app.report(json!({"sourceFeedback":"Connect to OBS first before creating the source."}));
-                continue;
-            }
             _ => continue,
         };
         let saved = app.get()["saved"] == true;
@@ -103,18 +99,15 @@ pub async fn run(app: Shared, rx: mpsc::UnboundedReceiver<Action>) {
         loop {
             let outcome = tokio::select! {
              action=rx_cmd.recv()=>{
-              if matches!(action, Some(Action::CreateSource)){
-               // Handled inside session via event bus trigger
-               app.send("create_source", Value::Null);
-               continue;
-              }
               next=action;Ok(())
              }
              result=session(&app,&key,&mut remember)=>result
             };
             blank(&app);
             app.send("mouth", json!([0]));
-            app.report(json!({"connected":false,"message":"OBS disconnected","meter":null,"light":""}));
+            app.report(
+                json!({"connected":false,"message":"OBS disconnected","meter":null,"light":""}),
+            );
             if outcome.is_ok() {
                 break;
             }
@@ -262,7 +255,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
            input=text(&s,"mic").to_owned();mic.version+=1;mic.last=None;mic.muted=None;
            mic.voice(a,&s,-80.,"Checking microphone…");
            if subscribe==input.is_empty(){
-            subscribe=!input.is_empty();
+            subscribe = !input.is_empty();
             write(&mut ws,json!({"op":3,"d":{"eventSubscriptions":if subscribe{65544}else{8}}})).await?;
            }
            if !input.is_empty(){ask(&mut ws,"GetInputMute",&format!("mic{}",mic.version),json!({"inputName":input})).await?}
@@ -290,27 +283,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
           Ok(("settings",v))=>{if s["send"]!=v["send"]{a.send("light",json!(vec![0.;19]))}s=v;}
           Ok(("refresh",_)) if ready=>{checked.clear();list(&mut ws).await?;}
           Ok(("create_source",_)) if ready=>{
-           let name=text(&s,"avatarName");
-           let source_name=if name.is_empty(){"Avatar"}else{name};
-           if scene.is_empty(){
-            ask(&mut ws,"GetCurrentProgramScene","program_then_create",json!({})).await?;
-           }else{
-            ask(&mut ws,"CreateInput","create_avatar",json!({
-             "sceneName":scene,
-             "inputName":source_name,
-             "inputKind":"browser_source",
-             "inputSettings":{
-              "url":a.url("avatar"),
-              "width":1120,
-              "height":1120,
-              "fps":60,
-              "fps_custom":true,
-              "shutdown":false,
-              "restart_when_active":false
-             },
-             "sceneItemEnabled":true
-            })).await?;
-           }
+           ask(&mut ws,"GetCurrentProgramScene","program_then_create",json!({})).await?;
           }
           Err(_)=>s=a.get(),_=>{}
          },

@@ -13,7 +13,7 @@ function makeRim(image){
  for(let i=d.length-w-2;i>=0;i--)
   if(d[i])d[i]=Math.min(d[i],d[i+1]+3,d[i+w]+3,d[i+w-1]+4,d[i+w+1]+4)
  gl.activeTexture(gl.TEXTURE1)
- gl.bindTexture(gl.TEXTURE_2D,gl.createTexture())
+ gl.bindTexture(gl.TEXTURE_2D,rimTex)
  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1)
  gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,w,h,0,gl.RED,gl.UNSIGNED_BYTE,d)
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
@@ -21,7 +21,7 @@ function makeRim(image){
  gl.activeTexture(gl.TEXTURE0)
 }
 
-const lighting=gl.getUniformLocation(program,'lighting'),palette=gl.getUniformLocation(program,'lights[0]')
+
 const target=new Float32Array(19),current=new Float32Array(19)
 const network=location.protocol==='http:'
 const backdrop=$('backdrop'),ctx=backdrop.getContext('2d',{willReadFrequently:true})
@@ -202,6 +202,9 @@ function updateModelsUI(){
  if(!sel)return
  const selected=config.model||'default'
  const items=obs.models||[]
+ const signature=JSON.stringify([selected,items])
+ if(sel.dataset.list===signature)return
+ sel.dataset.list=signature
  sel.replaceChildren(new Option('Default (Hoodie v2)','default'))
  for(const name of items)sel.add(new Option(name.replace(/\.png$/i,''),name))
  if(selected!=='default'&&!items.includes(selected))sel.add(new Option(selected+' (missing)',selected))
@@ -270,6 +273,7 @@ function applySettings(next){
   $('actualHz').textContent='Measuring…'
  }
  config=next
+ if(!overlay)updateModelsUI()
  if(typeof loadAvatar==='function')loadAvatar(next.model||'default')
  if(!overlay){
   if(!launched){
@@ -311,6 +315,7 @@ function wireControls(){
  $('refresh').onclick=()=>command('/refresh')
  $('createSourceBtn').onclick=$('createSourceBtn2').onclick=()=>command('/create-source',{})
  $('modelSelect').onchange=()=>save({model:$('modelSelect').value})
+ $('openModels').onclick=()=>command('/open-models',{})
  $('refreshModelsBtn').onclick=()=>command('/models-refresh',{})
  $('uploadModelBtn').onclick=()=>$('modelFile').click()
  $('modelFile').onchange=async()=>{
@@ -356,6 +361,11 @@ if(network){
  events.onerror=()=>{activity=false;$('saved').textContent='Server unreachable';$('online').textContent='Disconnected';$('connections').textContent=''}
  events.onopen=()=>$('saved').textContent='Auto-save active'
  on('settings',applySettings)
+ on('reload',()=>loadAvatar(config.model||'default',true))
+ on('rig',data=>{
+  if(data.model===loadedModel)setRig(data.rig)
+  if(data.model===requested&&loadedModel!==requested)loadAvatar(requested,true)
+ })
  if(!overlay)on('geometry',value=>{placement=value;trackingUI()})
  on('typing',value=>{
   activity=value
@@ -611,4 +621,51 @@ if(!overlay){
  $('startup').onchange=()=>command('/autostart',{enabled:$('startup').checked})
  $('obsKey').onkeydown=e=>{if(e.key==='Enter')$('connect').click()}
  showTab('obs')
+}
+
+if(!overlay){
+ const dialog=$('rigDialog'),board=$('rigBoard'),handles=board.querySelectorAll('button')
+ let draft,id
+ function position(){
+  for(const handle of handles){
+   const key=handle.dataset.point,[x,y]=draft[key]
+   handle.style.left=x/12.54+'%';handle.style.top=y/12.54+'%'
+   const radius=key==='neck'?0:key==='mouth'?draft.mouthWidth:draft.eyeWidth
+   handle.style.setProperty('--guide',radius*board.clientWidth/627+'px')
+  }
+ }
+ for(const handle of handles){
+  handle.onpointerdown=e=>handle.setPointerCapture(e.pointerId)
+  handle.onpointermove=e=>{
+   if(!handle.hasPointerCapture(e.pointerId))return
+   const rect=board.getBoundingClientRect()
+   const point=n=>Math.min(1254,Math.max(0,Math.round(n*1254/rect.width)))
+   draft[handle.dataset.point]=[point(e.clientX-rect.left),point(e.clientY-rect.top)]
+   position()
+  }
+ }
+ const fields=['eyeWidth','mouthWidth','curve','skin']
+ for(const name of fields)$(name).oninput=()=>{
+  draft[name]=name==='skin'?$(name).value:$(name).valueAsNumber
+  position()
+ }
+ $('editRig').onclick=()=>{
+  id=loadedModel;draft=structuredClone(rig)
+  $('rigArt').src=art.src
+  $('rigTitle').textContent=id==='default'?'Hoodie v2':id.slice(0,-4)
+  $('faceOn').checked=true
+  $('rigFeedback').textContent=''
+  for(const name of fields)$(name).value=draft[name]
+  dialog.showModal();position()
+ }
+ $('cancelRig').onclick=()=>dialog.close()
+ $('saveRig').onclick=async()=>{
+  draft.face=$('faceOn').checked
+  try{
+   const res=await fetch('/rig',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:id,rig:draft})})
+   if(!res.ok)throw Error('Could not save character.')
+   $('modelStatus').textContent='Face points saved.'
+   dialog.close()
+  }catch(e){$('rigFeedback').textContent=e.message}
+ }
 }

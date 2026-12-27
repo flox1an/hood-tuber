@@ -1,3 +1,4 @@
+use crate::models;
 use crate::{config, Action, Shared};
 use axum::{
     body::Body,
@@ -21,72 +22,101 @@ fn render(overlay: bool) -> Html<String> {
             .replace("{{css}}", include_str!("../web/style.css"))
             .replace("{{renderer}}", include_str!("../web/renderer.js"))
             .replace("{{vertex}}", include_str!("../web/shaders/avatar.vert"))
-            .replace("{{fragment}}", include_str!("../web/shaders/avatar.frag"))
             .replace("{{studio}}", include_str!("../web/studio.js")),
     )
 }
 pub fn router(app: Shared) -> Router {
     let port = app.port;
     let mut r = Router::new();
-    for p in ["/", "/studio"] {
+    for p in ["/", "/studio", "/Vorschau.html", "/preview/index.html"] {
         r = r.route(p, get(|| async { render(false) }))
     }
     for p in ["/avatar", "/OBS.html"] {
         r = r.route(p, get(|| async { render(true) }))
     }
     r.route("/avatar.png", get(avatar_png))
-    .route(
-        "/models/upload",
-        post(upload_model).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
-    )
-    .route("/light", get(events).post(send_light))
-    .route("/{action}", post(api))
-    .layer(DefaultBodyLimit::max(8192))
-    .layer(middleware::from_fn(
-        move |req: Request<Body>, next: Next| async move {
-            let host = req
-                .headers()
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
-                || (req.method() == "POST"
-                    && req
-                        .headers()
-                        .get(header::ORIGIN)
-                        .and_then(|v| v.to_str().ok())
-                        != Some(&format!("http://{host}")))
-            {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-            let mut res = next.run(req).await;
-            for (k, v) in [
-                ("cache-control", "no-store"),
-                ("x-frame-options", "DENY"),
-                ("cross-origin-resource-policy", "same-origin"),
-            ] {
-                res.headers_mut().insert(k, HeaderValue::from_static(v));
-            }
-            res
-        },
-    ))
-    .with_state(app)
+        .route("/avatar.frag", get(shader))
+        .route("/rig", get(profile).post(save_profile))
+        .route(
+            "/models/upload",
+            post(upload_model).layer(DefaultBodyLimit::max(17 * 1024 * 1024)),
+        )
+        .route("/light", get(events).post(send_light))
+        .route("/{action}", post(api))
+        .layer(DefaultBodyLimit::max(8192))
+        .layer(middleware::from_fn(
+            move |req: Request<Body>, next: Next| async move {
+                let host = req
+                    .headers()
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
+                    || (req.method() == "POST"
+                        && req
+                            .headers()
+                            .get(header::ORIGIN)
+                            .and_then(|v| v.to_str().ok())
+                            != Some(&format!("http://{host}")))
+                {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                let mut res = next.run(req).await;
+                for (k, v) in [
+                    ("cache-control", "no-store"),
+                    ("x-frame-options", "DENY"),
+                    ("cross-origin-resource-policy", "same-origin"),
+                ] {
+                    res.headers_mut().insert(k, HeaderValue::from_static(v));
+                }
+                res
+            },
+        ))
+        .with_state(app)
 }
-async fn avatar_png(State(a): State<Shared>) -> Response {
-    let model = a.get()["model"].as_str().unwrap_or("default").to_owned();
-    if model != "default" {
-        if let Some(name) = config::safe_model_name(&model) {
-            let path = config::models_dir(&a.file).join(name);
-            if let Ok(bytes) = fs::read(path) {
-                return ([("content-type", "image/png")], bytes).into_response();
-            }
+async fn avatar_png(State(a): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let cfg = a.get();
+    let id = q
+        .get("m")
+        .map(String::as_str)
+        .or(cfg["model"].as_str())
+        .unwrap_or("default");
+    if let Ok(dir) = models::folder(&a.file, id) {
+        if let Ok(bytes) = fs::read(dir.join("avatar.png")) {
+            return ([("content-type", "image/png")], bytes).into_response();
         }
     }
-    (
-        [("content-type", "image/png")],
-        include_bytes!("../character/v2/idle.png").to_vec(),
-    )
-        .into_response()
+    StatusCode::NOT_FOUND.into_response()
+}
+async fn shader(State(a): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    if let Ok(dir) = models::folder(&a.file, q.get("m").map(String::as_str).unwrap_or("default")) {
+        if let Ok(code) = fs::read_to_string(dir.join("avatar.frag")) {
+            return code.into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+async fn profile(State(a): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let id = q.get("m").map(String::as_str).unwrap_or("default");
+    match models::folder(&a.file, id).and_then(|d| models::read(&d)) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+async fn save_profile(State(a): State<Shared>, Json(data): Json<Value>) -> StatusCode {
+    let Ok(dir) = models::folder(&a.file, data["model"].as_str().unwrap_or("")) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let v = &data["rig"];
+    if models::validate(v).is_err() {
+        return StatusCode::BAD_REQUEST;
+    }
+    let _guard = a.settings.lock().unwrap();
+    if config::store(&dir.join("rig.json"), v).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    a.send("rig", data);
+    StatusCode::NO_CONTENT
 }
 async fn upload_model(State(a): State<Shared>, Json(data): Json<Value>) -> Response {
     let result = (|| -> anyhow::Result<String> {
@@ -100,17 +130,9 @@ async fn upload_model(State(a): State<Shared>, Json(data): Json<Value>) -> Respo
             .ok_or_else(|| anyhow::anyhow!("missing image data"))?;
         let payload = b64.split_once(',').map(|(_, p)| p).unwrap_or(b64);
         let bytes = B64.decode(payload)?;
-        anyhow::ensure!(
-            bytes.len() > 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "file is not a valid PNG"
-        );
-        let dir = config::models_dir(&a.file);
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(&name);
-        let tmp = dir.join(format!(".{name}.tmp"));
-        fs::write(&tmp, &bytes)?;
-        fs::rename(tmp, target)?;
-        let models = config::list_models(&a.file);
+        models::import(&a.file, &name, &bytes)?;
+        let name = format!("{}.png", &name[..name.len() - 4]);
+        let models = models::scan(&a.file)?;
         a.report(json!({"models": models}));
         a.patch(json!({"model": name}), false)?;
         Ok(name)
@@ -171,7 +193,16 @@ async fn api(
 ) -> Response {
     let result = (|| -> anyhow::Result<()> {
         match path.as_str() {
-            "settings" => a.patch(data, false)?,
+            "settings" => {
+                if let Some(id) = data.get("model").and_then(Value::as_str) {
+                    anyhow::ensure!(
+                        models::folder(&a.file, id)?.join("avatar.png").is_file(),
+                        "Unknown model"
+                    );
+                }
+                a.patch(data, false)?
+            }
+            "open-models" => crate::mac::open(config::models_dir(&a.file).to_str().unwrap()),
             "connect" => {
                 let key = data["password"].as_str().unwrap_or("");
                 let s = a.get();
@@ -197,11 +228,16 @@ async fn api(
             }
             "refresh" => a.send("refresh", Value::Null),
             "create-source" => {
+                anyhow::ensure!(
+                    a.status.lock().unwrap()["connected"] == true,
+                    "OBS disconnected"
+                );
                 a.report(json!({"sourceFeedback": "Creating Browser Source in OBS…"}));
-                a.cmd.send(Action::CreateSource)?;
+                a.send("create_source", Value::Null);
             }
             "models-refresh" => {
-                let models = config::list_models(&a.file);
+                let models = models::scan(&a.file)?;
+                a.send("reload", Value::Null);
                 a.report(json!({"models": models}));
             }
             "autostart" => {

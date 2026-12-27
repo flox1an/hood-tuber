@@ -23,8 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RENDER_FRAME_TIME: Duration = Duration::from_micros(16_667); // 60 FPS for OBS Syphon
-const PREVIEW_UI_INTERVAL: Duration = Duration::from_millis(33); // 30 FPS idle UI refresh
+const PREVIEW_UI_INTERVAL: Duration = Duration::from_millis(33); // 30 FPS idle UI refresh when focused
 const IDLE_SLEEP: Duration = Duration::from_millis(200); // Minimized + no Syphon clients
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +50,7 @@ struct RenderBridge {
     window_visible: AtomicBool,
     syphon_clients: AtomicBool,
     render_fps_x10: AtomicU32,
+    target_fps: AtomicU32,
     shutdown: AtomicBool,
 }
 
@@ -60,6 +60,7 @@ impl Default for RenderBridge {
             window_visible: AtomicBool::new(true),
             syphon_clients: AtomicBool::new(false),
             render_fps_x10: AtomicU32::new(600),
+            target_fps: AtomicU32::new(60),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -74,6 +75,7 @@ pub struct HoodieApp {
     active_expression: Expression,
     look_at_camera_on: bool,
     burst_typing_on: bool,
+    preview_when_unfocused: bool,
     obs_password: String,
     obs_port_text: String,
     avatar_name_text: String,
@@ -102,6 +104,8 @@ impl HoodieApp {
         let initial_anim = AnimSettings::from_value(&cfg);
 
         let bridge = Arc::new(RenderBridge::default());
+        let initial_fps = cfg["targetFps"].as_u64().unwrap_or(60) as u32;
+        bridge.target_fps.store(if initial_fps == 30 { 30 } else { 60 }, Ordering::Relaxed);
         let (tx_render, rx_render) = mpsc::channel::<RenderMsg>();
         let mut preview_tex = None;
 
@@ -171,6 +175,7 @@ impl HoodieApp {
             active_expression: Expression::Neutral,
             look_at_camera_on: false,
             burst_typing_on: false,
+            preview_when_unfocused: false,
             obs_password: String::new(),
             obs_port_text,
             avatar_name_text,
@@ -212,6 +217,11 @@ impl HoodieApp {
                         self.cached_status = v;
                     }
                     "settings" => {
+                        if let Some(fps) = v["targetFps"].as_u64() {
+                            self.bridge
+                                .target_fps
+                                .store(if fps == 30 { 30 } else { 60 }, Ordering::Relaxed);
+                        }
                         self.cached_cfg = v;
                     }
                     _ => {}
@@ -755,6 +765,28 @@ impl HoodieApp {
             self.shared
                 .report(json!({"autostart": mac::startup_enabled()}));
         }
+        ui.add_space(6.0);
+        let cur_fps = self.bridge.target_fps.load(Ordering::Relaxed);
+        ui.horizontal(|ui| {
+            ui.label("Syphon Output FPS:");
+            if ui.selectable_label(cur_fps == 30, "30 FPS (lowest CPU)").clicked() {
+                self.bridge.target_fps.store(30, Ordering::Relaxed);
+                self.patch(json!({"targetFps": 30}));
+            }
+            if ui.selectable_label(cur_fps == 60, "60 FPS").clicked() {
+                self.bridge.target_fps.store(60, Ordering::Relaxed);
+                self.patch(json!({"targetFps": 60}));
+            }
+        });
+        ui.checkbox(
+            &mut self.preview_when_unfocused,
+            "Keep Studio preview animating when unfocused",
+        );
+        ui.label(
+            RichText::new("When off (recommended), clicking into OBS or another app drops Studio UI CPU to 0% while Syphon keeps streaming.")
+                .small()
+                .color(Color32::from_rgb(154, 168, 190)),
+        );
         ui.add_space(8.0);
         ui.label(
             RichText::new(format!("Settings: {}", self.shared.file.display()))
@@ -762,7 +794,7 @@ impl HoodieApp {
                 .color(Color32::from_rgb(154, 168, 190)),
         );
         ui.label(
-            RichText::new("Engine: Background Metal/Syphon thread (60 FPS) · UI sleeps at 0 FPS when minimized")
+            RichText::new("Engine: Zero-alloc Metal Push Constants + Syphon background thread")
                 .small()
                 .color(Color32::from_rgb(154, 239, 206)),
         );
@@ -781,13 +813,19 @@ impl HoodieApp {
 
 impl eframe::App for HoodieApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let (minimized, focused) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.minimized.unwrap_or(false),
+                vp.focused.unwrap_or(true),
+            )
+        });
+        let ui_animating = !minimized && (focused || self.preview_when_unfocused);
         self.bridge
             .window_visible
-            .store(!minimized, Ordering::Relaxed);
+            .store(ui_animating, Ordering::Relaxed);
 
-        // When minimized, do NOT schedule repaints: egui drops to 0 FPS (0% UI CPU)
-        // while the background render thread keeps feeding OBS at 60 FPS!
+        // When minimized, skip UI & swapchain work completely (0 FPS / 0% UI CPU)
         if minimized {
             return;
         }
@@ -847,8 +885,11 @@ impl eframe::App for HoodieApp {
             });
         });
 
-        // 30 FPS idle UI refresh (interactive events still repaint immediately, OBS gets 60 FPS)
-        ctx.request_repaint_after(PREVIEW_UI_INTERVAL);
+        // Only repaint periodically while focused (or if user explicitly opted in).
+        // When unfocused, egui sleeps at 0 FPS (0% CAMetalLayer/FramePacing CPU!) until clicked/focused again.
+        if ui_animating {
+            ctx.request_repaint_after(PREVIEW_UI_INTERVAL);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -953,11 +994,12 @@ fn spawn_render_thread(
 
                     let pose = anim.step(dt, &anim_cfg, typing_active, mouth_goal);
                     let uniforms = AvatarUniforms::from_state(pose, &rig, &lights);
-                    queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-                    res.render_and_publish(&device, &queue);
+                    res.render_and_publish(&device, &queue, &uniforms);
 
+                    let target_fps = bridge.target_fps.load(Ordering::Relaxed).max(1) as u64;
+                    let frame_time = Duration::from_micros(1_000_000 / target_fps);
                     let elapsed = frame_start.elapsed();
-                    if let Some(sleep_dur) = RENDER_FRAME_TIME.checked_sub(elapsed) {
+                    if let Some(sleep_dur) = frame_time.checked_sub(elapsed) {
                         thread::sleep(sleep_dur);
                     }
                 } else {
@@ -1038,12 +1080,30 @@ fn apply_theme(ctx: &egui::Context) {
 }
 
 pub fn run(shared: Shared) -> anyhow::Result<()> {
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(
+        eframe::egui_wgpu::WgpuSetupCreateNew {
+            device_descriptor: Arc::new(|adapter| {
+                let mut limits =
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+                limits.max_push_constant_size = 256;
+                wgpu::DeviceDescriptor {
+                    label: Some("hoodie-avatar"),
+                    required_features: wgpu::Features::PUSH_CONSTANTS,
+                    required_limits: limits,
+                    memory_hints: Default::default(),
+                }
+            }),
+            ..Default::default()
+        },
+    );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hoodie Avatar")
             .with_inner_size([1080.0, 700.0])
             .with_min_inner_size([760.0, 520.0]),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(

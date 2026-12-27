@@ -27,7 +27,8 @@ pub fn defaults() -> Value {
         "onboarded": false,
         "avatarName": "Avatar",
         "voiceEnabled": true,
-        "model": "default"
+        "model": "default",
+        "targetFps": 60
     });
     for key in [
         "head", "nod", "eyes", "contact", "blink", "mouth", "hood", "arms",
@@ -58,6 +59,7 @@ pub fn merge(base: &Value, patch: &Value, internal: bool) -> Result<Value> {
                 "gate" => (-65..=-20).contains(&n),
                 "size" => (5..=100).contains(&n),
                 "lightHz" => (3..=30).contains(&n),
+                "targetFps" => matches!(n, 30 | 60),
                 "arms" | "eyes" | "head" | "hood" | "nod" => (-100..=100).contains(&n),
                 _ => (0..=100).contains(&n),
             }),

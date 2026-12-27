@@ -164,7 +164,6 @@ pub struct AvatarGpuResources {
     pub preview_view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
-    pub uniform_buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub hoodie_shader: bool,
     #[cfg(target_os = "macos")]
@@ -184,10 +183,10 @@ impl AvatarGpuResources {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -204,16 +203,6 @@ impl AvatarGpuResources {
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -223,7 +212,10 @@ impl AvatarGpuResources {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("avatar_pipeline_layout"),
             bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
+            push_constant_ranges: &[wgpu::PushConstantRange {
+                stages: wgpu::ShaderStages::FRAGMENT,
+                range: 0..std::mem::size_of::<AvatarUniforms>() as u32,
+            }],
         });
 
         let make_pipeline = |label: &str, src: &str, format: wgpu::TextureFormat| {
@@ -302,15 +294,8 @@ impl AvatarGpuResources {
             ..Default::default()
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("avatar_uniforms"),
-            size: std::mem::size_of::<AvatarUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let bind_group =
-            Self::build_bind_group(device, queue, &bind_group_layout, &uniform_buffer, &sampler, png_bytes)?;
+            Self::build_bind_group(device, queue, &bind_group_layout, &sampler, png_bytes)?;
 
         #[cfg(target_os = "macos")]
         let mut syphon = SyphonOutput::new("Hoodie Avatar");
@@ -325,7 +310,6 @@ impl AvatarGpuResources {
             preview_view,
             bind_group_layout,
             sampler,
-            uniform_buffer,
             bind_group,
             hoodie_shader: hoodie,
             #[cfg(target_os = "macos")]
@@ -344,8 +328,13 @@ impl AvatarGpuResources {
         }
     }
 
-    /// Renders the avatar ONCE to the transparent 1120x1120 offscreen texture and publishes it via Syphon.
-    pub fn render_and_publish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    /// Renders the avatar ONCE via zero-allocation push constants and publishes to Syphon.
+    pub fn render_and_publish(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uniforms: &AvatarUniforms,
+    ) {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("avatar_syphon_encoder"),
         });
@@ -371,6 +360,11 @@ impl AvatarGpuResources {
             });
             rpass.set_pipeline(pipeline);
             rpass.set_bind_group(0, &self.bind_group, &[]);
+            rpass.set_push_constants(
+                wgpu::ShaderStages::FRAGMENT,
+                0,
+                bytemuck::bytes_of(uniforms),
+            );
             rpass.draw(0..3, 0..1);
         }
         queue.submit(std::iter::once(encoder.finish()));
@@ -396,7 +390,6 @@ impl AvatarGpuResources {
             device,
             queue,
             &self.bind_group_layout,
-            &self.uniform_buffer,
             &self.sampler,
             png_bytes,
         )?;
@@ -408,7 +401,6 @@ impl AvatarGpuResources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
-        uniform_buffer: &wgpu::Buffer,
         sampler: &wgpu::Sampler,
         png_bytes: &[u8],
     ) -> Result<wgpu::BindGroup> {
@@ -490,18 +482,14 @@ impl AvatarGpuResources {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
                     resource: wgpu::BindingResource::TextureView(&art_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: 1,
                     resource: wgpu::BindingResource::TextureView(&rim_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 3,
+                    binding: 2,
                     resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],

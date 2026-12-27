@@ -9,10 +9,10 @@ struct Uniforms {
     extra: vec4<f32>,               // curve, 0, 0, 0
 };
 
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var art_tex: texture_2d<f32>;
-@group(0) @binding(2) var rim_tex: texture_2d<f32>;
-@group(0) @binding(3) var samp: sampler;
+var<push_constant> u: Uniforms;
+@group(0) @binding(0) var art_tex: texture_2d<f32>;
+@group(0) @binding(1) var rim_tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,

@@ -179,7 +179,14 @@ impl View {
         });
         ui.collapsing("Springs", |ui| {
             for n in &self.m.nodes {
-                ui.strong(format!("{} · {} Hz · damping {}", n.id, n.hz, n.damping));
+                let mut text = format!("{} · {:?} · {} Hz", n.id, n.kind, n.hz);
+                if let Some(damping) = &n.damping {
+                    text += &format!(" · damping {damping}");
+                }
+                if let Some(length) = n.length {
+                    text += &format!(" · length {length}");
+                }
+                ui.strong(text);
                 if let Some(gate) = &n.paused {
                     ui.weak(format!("paused while {gate}"));
                 }

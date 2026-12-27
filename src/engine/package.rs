@@ -148,11 +148,49 @@ pub struct Node {
     pub id: String,
     pub input: String,
     #[serde(default)]
-    pub hz: f32,
+    pub kind: NodeKind,
     #[serde(default)]
-    pub damping: f32,
+    pub hz: Rate,
+    /// Omitted: 0 for a spring, 1 for a trail, 0.15 for a pendulum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<Rate>,
+    /// Pendulum only: distance from the pivot to the weight, in the units of `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f32>,
     #[serde(default)]
     pub paused: Option<String>,
+}
+/// What a node returns of the spring that follows its input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    /// The follower itself.
+    #[default]
+    Spring,
+    /// How far the follower is behind: 0 at rest, does not oscillate.
+    Trail,
+    /// The angle in radians of a weight hanging from a pivot at `input`.
+    Pendulum,
+}
+/// A spring constant: a number, or a formula such as `ctl.stiffness 1.5 *`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Rate {
+    Number(f32),
+    Formula(String),
+}
+impl Default for Rate {
+    fn default() -> Self {
+        Self::Number(0.)
+    }
+}
+impl std::fmt::Display for Rate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(x) => write!(f, "{x}"),
+            Self::Formula(s) => f.write_str(s),
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -245,10 +283,13 @@ impl Manifest {
     /// Whether anything in the package reads this signal.
     pub fn uses(&self, signal: &str) -> bool {
         let expression = |e: &str| e.split_whitespace().any(|t| t == signal);
-        self.nodes
-            .iter()
-            .any(|n| expression(&n.input) || n.paused.as_deref().is_some_and(expression))
-            || self.outputs.iter().any(|o| expression(o))
+        let rate = |r: &Rate| matches!(r, Rate::Formula(f) if expression(f));
+        self.nodes.iter().any(|n| {
+            expression(&n.input)
+                || n.paused.as_deref().is_some_and(expression)
+                || rate(&n.hz)
+                || n.damping.as_ref().is_some_and(rate)
+        }) || self.outputs.iter().any(|o| expression(o))
             || self.layers.iter().any(|l| {
                 l.signals.iter().any(|s| s == signal)
                     || l.deformers.iter().any(|d| d.input == signal)

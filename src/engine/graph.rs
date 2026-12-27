@@ -1,5 +1,10 @@
 // Compile package expressions to indexed operations once, outside the frame loop.
-use super::{animation::Pose, package::Manifest, renderer::AvatarUniforms, spring::Spring};
+use super::{
+    animation::Pose,
+    package::{Manifest, Node, NodeKind, Rate},
+    renderer::AvatarUniforms,
+    spring::Spring,
+};
 use anyhow::{bail, ensure, Result};
 use std::collections::HashMap;
 
@@ -94,8 +99,88 @@ struct Follower {
     goal: Expr,
     paused: Option<Expr>,
     state: Spring,
-    hz: f32,
-    damping: f32,
+    /// False until the first running step after a reset.
+    started: bool,
+    kind: NodeKind,
+    length: f32,
+    hz: Constant,
+    damping: Constant,
+}
+/// A spring constant and the range its value is clamped to.
+struct Constant(Expr, f32, f32);
+impl Constant {
+    fn compile(
+        rate: &Rate,
+        ids: &HashMap<String, usize>,
+        number: (f32, f32),
+        formula: (f32, f32),
+        node: &str,
+    ) -> Result<Self> {
+        Ok(match rate {
+            &Rate::Number(x) => {
+                ensure!((number.0..=number.1).contains(&x), "Invalid spring {node}");
+                Self(Expr(vec![Op::Num(x)]), x, x)
+            }
+            Rate::Formula(s) => Self(Expr::compile(s, ids)?, formula.0, formula.1),
+        })
+    }
+    fn eval(&self, v: &[f32]) -> f32 {
+        self.0.eval(v).clamp(self.1, self.2)
+    }
+}
+impl Follower {
+    /// Compiles everything that may name a signal, once all ids exist.
+    fn compile(&mut self, spec: &Node, ids: &HashMap<String, usize>) -> Result<()> {
+        let id = &spec.id;
+        // A formula never reaches 0 Hz: a slider must not switch the spring off.
+        // Without a spring a trail or pendulum would always be 0.
+        let lowest = if spec.kind == NodeKind::Spring { 0. } else { 0.05 };
+        self.hz = Constant::compile(&spec.hz, ids, (lowest, 8.), (0.05, 8.), id)?;
+        let (default, number, formula) = match spec.kind {
+            NodeKind::Spring => (0., (0., 2.), (0., 2.)),
+            NodeKind::Trail => (1., (1., 2.), (1., 2.)),
+            NodeKind::Pendulum => (0.15, (0.01, 2.), (0.01, 2.)),
+        };
+        let damping = spec.damping.clone().unwrap_or(Rate::Number(default));
+        self.damping = Constant::compile(&damping, ids, number, formula, id)?;
+        self.length = match (spec.kind, spec.length) {
+            (NodeKind::Pendulum, Some(l)) if (1.0..=2000.).contains(&l) => l,
+            (NodeKind::Spring | NodeKind::Trail, None) => 0.,
+            _ => bail!("Only a pendulum has a length, 1 to 2000: {id}"),
+        };
+        self.goal = Expr::compile(&spec.input, ids)?;
+        self.paused = spec
+            .paused
+            .as_ref()
+            .map(|s| Expr::compile(s, ids))
+            .transpose()?;
+        Ok(())
+    }
+    fn step(&mut self, v: &[f32], running: bool, h: f32) -> f32 {
+        let goal = self.goal.eval(v);
+        if !running {
+            self.state = Spring::default();
+            self.started = false;
+            return self.paused.as_ref().map_or(0., |e| e.eval(v));
+        }
+        let hz = self.hz.eval(v);
+        if hz == 0. {
+            return goal;
+        }
+        // A trail or pendulum starts at rest instead of catching up from 0.
+        if !self.started && self.kind != NodeKind::Spring {
+            self.state.x = goal;
+        }
+        self.started = true;
+        let x = self.state.follow(goal, hz, self.damping.eval(v), h);
+        match self.kind {
+            NodeKind::Spring => x,
+            NodeKind::Trail => x - goal,
+            // The follower's offset obeys the equation of a pendulum driven by
+            // the acceleration of its pivot; atan keeps the angle within a quarter turn.
+            NodeKind::Pendulum => ((x - goal) / self.length).atan(),
+        }
+    }
 }
 #[derive(Default)]
 struct Event {
@@ -166,11 +251,6 @@ impl Graph {
         }
         let mut nodes = vec![];
         for node in &m.nodes {
-            ensure!(
-                (0.0..=8.).contains(&node.hz) && (0.0..=2.).contains(&node.damping),
-                "Invalid spring {}",
-                node.id
-            );
             let index = add(&mut ids, &mut values, &node.id, 0.)?;
             add(&mut ids, &mut values, &format!("{}.v", node.id), 0.)?;
             nodes.push(Follower {
@@ -178,17 +258,15 @@ impl Graph {
                 goal: Expr(vec![]),
                 paused: None,
                 state: Spring::default(),
-                hz: node.hz,
-                damping: node.damping,
+                started: false,
+                kind: node.kind,
+                length: 0.,
+                hz: Constant(Expr(vec![]), 0., 0.),
+                damping: Constant(Expr(vec![]), 0., 0.),
             });
         }
         for (n, spec) in nodes.iter_mut().zip(&m.nodes) {
-            n.goal = Expr::compile(&spec.input, &ids)?;
-            n.paused = spec
-                .paused
-                .as_ref()
-                .map(|s| Expr::compile(s, &ids))
-                .transpose()?;
+            n.compile(spec, &ids)?;
         }
         let outputs = m
             .outputs
@@ -332,15 +410,7 @@ impl Graph {
                     v[e.index + 1 + e.side] = val;
                 }
                 for n in &mut self.nodes {
-                    let goal = n.goal.eval(v);
-                    let x = if !running {
-                        n.state = Spring::default();
-                        n.paused.as_ref().map_or(0., |e| e.eval(v))
-                    } else if n.hz == 0. {
-                        goal
-                    } else {
-                        n.state.follow(goal, n.hz, n.damping, h)
-                    };
+                    let x = n.step(v, running, h);
                     v[n.index] = x;
                     v[n.index + 1] = n.state.v;
                 }
@@ -402,6 +472,72 @@ mod tests {
                 g.apply(&m, &mut u, p, 0.033, true, true);
             }
             assert!((u.secondary[0][1] - 1.).abs() < 0.25);
+        }
+    }
+    /// One node on `yaw`, run with the slider `ctl.k`; returns its value per frame.
+    fn run(node: &str, k: f32, yaw: impl Fn(f32) -> f32, fps: u32) -> Vec<f32> {
+        let (mut m, _, mut u) = setup("hoodie");
+        m.controls =
+            vec![
+                serde_json::from_str(r#"{"id":"k","label":"K","min":0,"max":4,"default":1}"#)
+                    .unwrap(),
+            ];
+        m.nodes = vec![serde_json::from_str(node).unwrap()];
+        m.check().unwrap();
+        let mut g = Graph::compile(&m).unwrap();
+        g.set_control(&m, "k", k);
+        let i = g.index("n").unwrap();
+        (0..4 * fps)
+            .map(|frame| {
+                let p = Pose {
+                    yaw: yaw(frame as f32 / fps as f32),
+                    ..Default::default()
+                };
+                g.apply(&m, &mut u, p, 1. / fps as f32, true, false);
+                g.value(i)
+            })
+            .collect()
+    }
+    fn ramp(t: f32) -> f32 {
+        t.min(0.5)
+    }
+    #[test]
+    fn trail_stays_behind_without_overshoot() {
+        let node = r#"{"id":"n","input":"yaw","kind":"trail","hz":"ctl.k"}"#;
+        let slow = run(node, 0.6, ramp, 60);
+        let fast = run(node, 3., ramp, 60);
+        let worst = |v: &[f32]| v.iter().copied().fold(0., f32::min);
+        assert!(slow.iter().chain(&fast).all(|&x| x <= 1e-3));
+        assert!(worst(&slow) < 2. * worst(&fast));
+        assert!(slow.last().unwrap().abs() < 1e-2);
+        // A slider at 0 stays a very slow spring instead of switching it off.
+        assert!(run(node, 0., ramp, 60).iter().all(|x| x.is_finite()));
+    }
+    #[test]
+    fn pendulum_hangs_swings_through_and_starts_at_rest() {
+        let node =
+            r#"{"id":"n","input":"yaw 100 *","kind":"pendulum","hz":1.5,"damping":0.1,"length":50}"#;
+        assert!(run(node, 1., |_| 0.8, 60).iter().all(|&x| x == 0.));
+        for fps in [30, 60] {
+            let swing = run(node, 1., ramp, fps);
+            let quarter = std::f32::consts::FRAC_PI_2;
+            assert!(swing.iter().all(|x| x.abs() < quarter));
+            assert!(swing.iter().any(|&x| x < -0.1) && swing.iter().any(|&x| x > 0.1));
+        }
+    }
+    #[test]
+    fn reject_invalid_nodes() {
+        let (mut m, _, _) = setup("hoodie");
+        for node in [
+            r#"{"id":"n","input":"yaw","kind":"pendulum","hz":1}"#,
+            r#"{"id":"n","input":"yaw","hz":1,"length":5}"#,
+            r#"{"id":"n","input":"yaw","kind":"trail","hz":1,"damping":0.5}"#,
+            r#"{"id":"n","input":"yaw","hz":9}"#,
+            r#"{"id":"n","input":"yaw","kind":"trail"}"#,
+            r#"{"id":"n","input":"yaw","hz":"unknown 2 *"}"#,
+        ] {
+            m.nodes = vec![serde_json::from_str(node).unwrap()];
+            assert!(Graph::compile(&m).is_err(), "{node}");
         }
     }
     #[test]

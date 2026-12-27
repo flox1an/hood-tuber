@@ -297,9 +297,122 @@ Sliders "Head turn" (yaw) and "Eyebrows" only appear when the package reads `yaw
 `input` is a space-separated postfix formula. Operators: `+ - *`, `min max` (two values), `sin sq` (one), `cond yes no ?`. Numbers and signal names otherwise. There is no division. `head 0.5 * nod +` means half the tilt plus the nod.
 
 - `hz` 0 passes the value through. Above 0 (≤8) a spring follows the input; `damping` 0–2 (1 = no overshoot, 0.1 = long swinging). `<id>.v` is its velocity.
+- `kind` chooses what the node returns of that spring. `"spring"` (default) is the follower itself; see below for `trail` and `pendulum`.
+- `hz` and `damping` may also be formulas, so a slider changes how heavy something feels: `"hz": "2 ctl.hairInertia - 1.3 *"`. A formula is clamped to 0.05–8 Hz, its damping to the range of the kind, so a slider cannot switch the spring off.
 - `paused` is the value when animation is paused (default 0).
 - Nodes run in order; a reference to a later node reads the previous step.
 - Names use letters, digits, `.` and `_` and must be unique, including action signal names. An action `face` and a node `face` collide.
+
+### Trail and pendulum
+
+A character has things that are not driven by muscles: hair, earrings, chains, ribbons. They do not move on their own. They are carried along, stay behind and settle. `trail` and `pendulum` are nodes made for that. Both take as input **where the thing they hang from is** (a position, usually the horizontal position of the head or ear in art pixels) and derive the motion from how that position changes. You never feed them a velocity or an animation curve.
+
+| | `trail` | `pendulum` |
+|---|---|---|
+| Question it answers | How far behind is it? | At which angle does it hang? |
+| Returns | a distance in the units of the input | an angle in radians |
+| While the input rests | 0 | 0 (hangs straight down) |
+| Input grows (moves right) | negative (still left), returns to 0 | negative (weight left), swings through |
+| After the input stops | creeps back without oscillating | swings to both sides and dies down |
+| `hz` | required, above 0 | required, above 0 |
+| `damping` | 1–2, default 1 | 0.01–2, default 0.15 |
+| `length` | not allowed | required, 1–2000 |
+| Typical use | hair, fur, loose cloth: soft and heavy | earrings, chains, charms, keys: hard and swinging |
+
+#### How they work
+
+Inside, both run the same spring as a `"kind":"spring"` node. It follows the input with frequency `hz` and `damping`. They differ only in what they return:
+
+```
+follower = spring(input, hz, damping)
+trail    = follower - input
+pendulum = atan((follower - input) / length)
+```
+
+- `hz` is how fast the thing catches up or swings. Low is heavy and lazy (0.6–1.3 for long hair), high is light and quick (1.5–3 for an earring). A trail gets **farther** behind with a lower `hz` or a higher `damping`.
+- `damping` is how fast it comes to rest. A trail needs at least 1, so it cannot oscillate: after a movement in one direction it never passes 0 (if the input turns around and then stops, it can cross 0 once, slightly). A pendulum at 0.05 swings for several seconds, at 0.5 it barely swings twice.
+- `length` is the distance from the pivot to the middle of the weight, in the same units as the input. A longer pendulum makes a **smaller** angle for the same movement. It does not change the tempo; that is `hz` alone. Set it to the drawn length, then adjust to taste.
+- Both start at rest when the model loads or the animation resumes (springs further up the chain still restart from 0 and can move them briefly). While paused they return `paused` (default 0).
+- `<id>.v` is the velocity of the inner spring, not of the returned value.
+
+#### Building the input
+
+The input has to contain every motion that carries the thing, otherwise it stays still while the head moves. Collect it in one pass-through node, in art pixels, using the factors your deformers and shader move the parent by:
+
+```json
+{"id":"earX","input":"face 17 * chestX + turn -7 * +"}
+```
+
+The names are examples: `face`, `chestX` and `turn` are nodes of the package, not built-in signals (those are `yaw`, `head` and the others in the table above). Here `face 17 *` is a head turn that shifts the face by up to 17 px, `chestX` the sideways step of the body and `turn -7 *` what a head tilt moves the ear. A rough value per motion is enough; points at the edge of the face move less than its middle. A trail or pendulum on a signal that already is an angle or runs from 0 to 1 works too, but then its output and `length` are in that unit.
+
+A tilt of the head moves points far below the neck further than points close to it: about `0.01745 × degrees × distance` pixels. Mind the sign: positive layer `degrees` move points **above** the neck to the right and points **below** it to the left. So the roll is added for an ear above the neck (`earRoll 1.5 * +`) and subtracted for hair below it (`earRoll 3.5 * -`). Hair that hangs low wants its own input per depth.
+
+#### Example: hair that is pulled after the head
+
+```json
+{"id":"headX","input":"face 8 * chestX +"},
+{"id":"drag","input":"headX","kind":"trail","hz":"2 ctl.hairInertia - 1.3 *","damping":"ctl.hairDamping"},
+{"id":"trail","input":"drag 0.26 * 7 min -7 max"}
+```
+
+The trail itself is the true distance. Strength and limit belong in the next node: here a quarter of the distance, at most 7. Hand `trail` to the hair layer in `signals` and move only the loose part, with a weight that is 0 at the roots:
+
+```wgsl
+let w = smoothstep(420.0, 900.0, p.y);   // roots stay, tips follow
+p.x -= w * 3.5 * placement.signals.x;    // sampling left of p moves the picture right
+```
+
+The gain of the node times the factor in the shader is the share of the true distance that is drawn (here 0.25 × 3.5 ≈ 0.9). Above 1 the tips move against the head instead of staying behind it. Layers that overlap (left, middle and right back hair) must use the same signal and the same weight, or gaps open where they meet.
+
+#### Example: an earring on a chain
+
+A pendulum hanging from another pendulum makes a chain. The second one hangs from the end of the first, so its input is the first pivot plus where the chain has swung to:
+
+```json
+{"id":"chainA","input":"earX","kind":"pendulum","hz":1.5,"damping":0.06,"length":18},
+{"id":"ringX","input":"earX chainA sin 14 * +"},
+{"id":"ringA","input":"ringX","kind":"pendulum","hz":2.1,"damping":0.05,"length":14}
+```
+
+`14` is the drawn length of the chain. Give the two different `hz` so they do not move in lockstep. Both angles are measured from vertical. The shader turns the whole earring about the stud by the first angle, then the ring about the joint by the difference:
+
+```wgsl
+// signals: chainA, ringA
+p = turn_about(p, stud, placement.signals.x);                               // chain and ring
+let q = turn_about(p, joint, placement.signals.y - placement.signals.x);    // ring only
+// sample the chain at p (above the joint) and the ring at q (below it)
+```
+
+A positive angle moves what hangs below the pivot to the right. If the layer is a child of a rotating head layer, add the head roll to the first turn, or the earring tilts with the head instead of hanging down: `turn_about(p, stud, 0.01745 * rollDegrees + placement.signals.x)`, with `rollDegrees` the sum of the layer `degrees` of the head. Leave margin in the layer `bounds`: a swinging part that reaches outside is cut off.
+
+#### Sliders for inertia and damping
+
+`hz` and `damping` accept a formula, so a slider in **Live → Model settings** can change how something feels. A formula is clamped (`hz` 0.05–8, `damping` to the range of the kind) and cannot switch the spring off. There is no division, so "more inertia = lower `hz`" is written as a subtraction:
+
+```json
+"controls": [
+  {"id":"hairInertia","label":"Hair inertia","min":0.4,"max":1.6,"default":1},
+  {"id":"hairDamping","label":"Hair damping","min":1,"max":2,"default":1}
+]
+```
+
+With `"hz":"2 ctl.hairInertia - 1.3 *"` the default gives 1.3 Hz, the slider at 1.6 gives 0.52 Hz (heavy) and at 0.4 gives 2.1 Hz (light).
+
+#### Tuning and checking
+
+| What you see | Change |
+|---|---|
+| Moves as if glued to the head | input misses that motion, or `hz` too high |
+| Wags or bounces | use `trail` instead of `pendulum`, or raise `damping` |
+| Keeps swinging for seconds | raise `damping` (pendulum) |
+| Drifts far away, detaches from the layer above | lower the gain after the trail, or raise `hz`; weight the shader from 0 at the roots |
+| Flat, abrupt stop at the far end | the `min`/`max` limit after the trail is hit: lower the gain |
+
+#### Keeping the lower edge level
+
+A body layer that rotates also tilts the cut-off lower edge of the art. In a layer shader `in.uv` already turns with the layer, so it cannot mark a fixed floor; the screen position `in.pos.xy` (the picture is 1120 px) can. Starlight Layered cuts below that row and, in `sample_art`, repeats the last row of art so that the rising side still reaches the floor.
+
+Stills do not show motion. Render a job that switches the pose and saves a frame every few steps, and read the node values from the report to see how large the swing is and how long it takes to settle.
 
 ### Recipes
 
@@ -308,7 +421,7 @@ Sliders "Head turn" (yaw) and "Eyebrows" only appear when the package reads `yaw
 | Smooth, calm posture | `head` → spring `hz` 0.6, damping 1.0 |
 | Idle sway | `time 0.23 * sin 0.22 *` added to the posture node |
 | Calm down while looking at camera | multiply idle terms with `1 contact 0.85 * -` |
-| Hair lag (follow-through) | hair is passive: put where rigid head and body motion would carry it in a node (`swayMid`, `swayTip`: deformer effect in art pixels), let springs follow it (mid ~0.8 Hz; tips two stages ~0.6–0.8 Hz, low damping), then `lag = spring sway - 0.04 *` with hz 8 |
+| Hair lag (follow-through), older method in Starlight Layered; for new characters use `kind: trail` | hair is passive: put where rigid head and body motion would carry it in a node (`swayMid`, `swayTip`: deformer effect in art pixels), let springs follow it (mid ~0.8 Hz; tips two stages ~0.6–0.8 Hz, low damping), then `lag = spring sway - 0.04 *` with hz 8 |
 | Left and right independent | give them different `hz`; no large free-running sines; only a small breeze that grows with motion (`flow` in Starlight Layered), different per strand |
 | Stretching curls | drive from velocities: `pitch.v`, `tilt.v`, `turn.v` |
 | Gesture | action signal → spring (hz 2–4) → deformer or shader signal |
@@ -548,11 +661,11 @@ Change, in this order:
 | shared | framing 1400/627; torso band (225–320 wide, y 776); chest y 865 |
 | 1 tails | hair from y 230, length 900; lag 25 px; stretch 15 px |
 | 2 body | shoulder band ±215 at y 700; neck lean 480–610 |
-| 3 sleeves | arm axis `259+0.125*(y-700)`; shoulder fade 790–962; hem 930–1220; shrug 770–1000; dance swing fade 770–1050; art ends at row 1248, mirrored from 1243 with shear 0.45 while raised |
+| 3 sleeves | arm axis `259+0.125*(y-700)`; shoulder fade 790–962; hem 990–1230; shrug 770–1000; dance swing fade 770–1050; art ends at row 1248, mirrored from 1243 with shear 0.45 while raised |
 | 4 skull | turn radius 170, chin fade 530–640; face box 106–201 around y 394; eye box in `e` space 76×48, lash zone 57×37 |
 | 5 locks | pendulum y 520–750 |
 | 6 bows | knots x 443/813, y 152; spread 30–230 |
-| 7 earrings | pivots (515,452)/(752,452) |
+| 7 earrings | pivots (519,454)/(746,454), just below the lobes |
 | 8 pendants | pivots (634,652), (387,972)/(869,972); cut-off `y>780 && x<160` |
 | 9 cap | turn radius 205 |
 | 11 brows | inner/outer fade 36–100 px from the axis; raise and frown amounts |

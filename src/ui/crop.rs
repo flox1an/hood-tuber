@@ -1,9 +1,12 @@
-use crate::ui::HoodieApp;
+use crate::ui::{
+    theme,
+    widgets::{self, BadgeTone},
+    HoodieApp,
+};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use serde_json::{json, Value};
 
 /// Native interactive light-sampling crop editor window.
-/// Lets the user inspect the 6 sampling patches over the OBS frame and drag/resize the crop square.
 pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
     if !app.show_crop_editor {
         return;
@@ -18,45 +21,57 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
     egui::Window::new("Light Sampling Crop Editor")
         .open(&mut open)
         .resizable(true)
-        .default_size([560.0, 420.0])
+        .default_size([560.0, 440.0])
         .show(ctx, |ui| {
-            // Request fresh crop preview frame from OBS
             if app.last_crop_req.elapsed().as_millis() > 350 {
                 app.last_crop_req = std::time::Instant::now();
                 *app.shared.preview.lock().unwrap() = Some(std::time::Instant::now());
             }
 
             let src_name = cfg["obsSource"].as_str().unwrap_or("No OBS background");
-            ui.label(
-                RichText::new(format!("Source: {src_name}"))
-                    .small()
-                    .color(Color32::from_rgb(154, 168, 190)),
-            );
+            widgets::pane_header(ui, "Sampling Region", Some(&format!("Source: {src_name}")));
 
-            ui.horizontal(|ui| {
-                if ui
-                    .checkbox(&mut follow, "Follow avatar position from OBS")
-                    .changed()
-                {
-                    app.patch(json!({"follow": follow}));
-                }
-                ui.checkbox(&mut app.crop_show_zones, "6 sample patches");
+            widgets::section_card(ui, None, |ui| {
+                widgets::setting_row(
+                    ui,
+                    "Follow avatar position from OBS",
+                    Some("Locks the crop frame to the visible OBS source bounds."),
+                    |ui| {
+                        if widgets::toggle_switch(ui, &mut follow).changed() {
+                            app.patch(json!({"follow": follow}));
+                        }
+                    },
+                );
+                widgets::divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "Show 6 sampling patches",
+                    Some("Left and right probes for hood, head, and sleeve lighting."),
+                    |ui| {
+                        widgets::toggle_switch(ui, &mut app.crop_show_zones);
+                    },
+                );
             });
 
-            // 16:9 interactive stage
             let w = ui.available_width().max(240.0);
-            let h = (w * 9.0 / 16.0).min(280.0);
-            let (stage, response) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
+            let h = (w * 9.0 / 16.0).min(260.0);
+            let (stage, response) =
+                ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
             let painter = ui.painter_at(stage);
-            painter.rect_filled(stage, 6.0, Color32::from_rgb(10, 14, 22));
+            painter.rect_filled(stage, 8.0, theme::SIDEBAR_BG);
+            painter.rect_stroke(
+                stage,
+                8.0,
+                Stroke::new(1.0_f32, theme::CARD_BORDER),
+                egui::StrokeKind::Inside,
+            );
 
-            // Draw subtle grid so crop coordinates are visible even without live frame
             let step = stage.width() / 8.0;
             for i in 1..8 {
                 let x = stage.left() + i as f32 * step;
                 painter.line_segment(
                     [Pos2::new(x, stage.top()), Pos2::new(x, stage.bottom())],
-                    Stroke::new(1.0_f32, Color32::from_rgb(24, 31, 44)),
+                    Stroke::new(1.0_f32, theme::DIVIDER),
                 );
             }
 
@@ -85,7 +100,6 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
                 )
             };
 
-            // Drag to reposition manual crop square
             if !tracked && (response.dragged() || response.clicked()) {
                 if let Some(pointer) = response.interact_pointer_pos() {
                     let avail_x = (stage.width() - side).max(1.0);
@@ -101,15 +115,13 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
                 }
             }
 
-            // Draw crop frame
             painter.rect_stroke(
                 crop_rect,
-                2.0,
-                Stroke::new(2.0_f32, Color32::from_rgb(154, 239, 206)),
+                3.0,
+                Stroke::new(2.0_f32, theme::ACCENT_FILL),
                 egui::StrokeKind::Inside,
             );
 
-            // Draw the 6 linear-light sampling patches matching src/lighting.rs
             if app.crop_show_zones {
                 for (cx, cy) in [
                     (27.0, 17.0),
@@ -131,8 +143,8 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
                     );
                     painter.rect(
                         p_rect,
-                        1.0,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                        2.0,
+                        theme::ACCENT_TINT,
                         Stroke::new(1.0_f32, Color32::WHITE),
                         egui::StrokeKind::Inside,
                     );
@@ -149,15 +161,15 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
                     app.patch(json!({"size": sz}));
                 }
                 ui.label(
-                    RichText::new("Click or drag inside the frame to move the crop area.")
-                        .small()
-                        .color(Color32::from_rgb(154, 168, 190)),
+                    RichText::new("Click or drag inside the frame to reposition the crop area.")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
                 );
             } else {
-                ui.label(
-                    RichText::new("Synced automatically from OBS. Move or resize the Avatar in OBS.")
-                        .small()
-                        .color(Color32::from_rgb(154, 239, 206)),
+                widgets::callout(
+                    ui,
+                    BadgeTone::Success,
+                    "Synced automatically from OBS. Move or resize the Avatar directly in OBS.",
                 );
             }
         });

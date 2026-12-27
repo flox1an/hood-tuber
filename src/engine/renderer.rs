@@ -64,6 +64,7 @@ pub struct AvatarUniforms {
     pub eyes_lr: [f32; 4],
     pub lip_neck: [f32; 4],
     pub extra: [f32; 4],
+    pub secondary: [[f32; 4]; 2],
 }
 
 impl AvatarUniforms {
@@ -82,6 +83,7 @@ impl AvatarUniforms {
             taps_eye: [pose.taps[0], pose.taps[1], rig.eye_width, rig.mouth_width],
             eyes_lr: [rig.left[0], rig.left[1], rig.right[0], rig.right[1]],
             lip_neck: [rig.mouth[0], rig.mouth[1], rig.neck[0], rig.neck[1]],
+            secondary: [[0.; 4]; 2],
             extra: [rig.curve, 0.0, 0.0, 0.0],
         }
     }
@@ -103,7 +105,10 @@ pub fn decode_avatar_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<u8>)> {
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
     let (w, h) = reader.info().size();
-    ensure!(w > 0 && h > 0 && w <= 4096 && h <= 4096, "invalid image size");
+    ensure!(
+        w > 0 && h > 0 && w <= 4096 && h <= 4096,
+        "invalid image size"
+    );
     let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
     let info = reader.next_frame(&mut buf)?;
     let channels = info.color_type.samples();
@@ -152,30 +157,128 @@ pub fn decode_avatar_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<u8>)> {
     Ok((w, h, rgba, rim))
 }
 
+use super::{
+    graph::Graph,
+    layer::{Placement, Transform},
+    package::{self, Manifest},
+};
+use anyhow::Context;
+use std::{fs, path::Path, sync::Arc};
+
+struct GpuLayer {
+    pipeline: wgpu::RenderPipeline,
+    art: wgpu::BindGroup,
+    placement: Option<Placement>,
+}
+pub struct Scene {
+    pub manifest: Arc<Manifest>,
+    pub graph: Graph,
+    pub rig: RigParams,
+    layers: Vec<GpuLayer>,
+    order: Vec<usize>,
+}
+impl Scene {
+    pub fn trigger(&mut self, i: usize) {
+        self.graph.trigger(&self.manifest, i)
+    }
+    pub fn apply(&mut self, u: &mut AvatarUniforms, p: Pose, dt: f32, running: bool, auto: bool) {
+        self.graph.apply(&self.manifest, u, p, dt, running, auto)
+    }
+    pub fn load(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dir: &Path,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) -> Result<Self> {
+        let manifest = Arc::new(package::read(dir)?);
+        let data = crate::models::read(dir)?;
+        let rig = RigParams::from_value(&data);
+        let graph = Graph::compile(&manifest, &data)?;
+        let extra = Placement::layout(device);
+        let mut layers = vec![];
+        let mut order: Vec<_> = (0..manifest.layers.len()).collect();
+        order.sort_by_key(|&i| manifest.layers[i].z);
+        for l in &manifest.layers {
+            let art = AvatarGpuResources::build_bind_group(
+                device,
+                queue,
+                layout,
+                sampler,
+                &fs::read(package::asset(dir, &l.image)?)?,
+            )
+            .with_context(|| l.id.clone())?;
+            let mut src = if l.shader == "sprite" {
+                include_str!("../shaders/sprite.wgsl").to_owned()
+            } else {
+                fs::read_to_string(package::asset(dir, &l.shader)?)?.replace("\r\n", "\n")
+            };
+            let mut layouts = vec![layout];
+            let placement = if Placement::needed(l) {
+                let parent = manifest
+                    .layers
+                    .iter()
+                    .position(|x| Some(&x.id) == l.parent.as_ref());
+                let placement = Placement::new(device, queue, &extra, dir, l, parent, &graph)?;
+                layouts.push(&extra);
+                let signature = "@fragment\nfn fs_main(in: VsOut) -> @location(0) vec4<f32>";
+                ensure!(
+                    src.contains(signature),
+                    "{} needs the standard fragment signature",
+                    l.shader
+                );
+                src = src.replace(signature, "fn shade_layer(in: VsOut) -> vec4<f32>");
+                src.push_str(include_str!("../shaders/layer.wgsl"));
+                Some(placement)
+            } else {
+                None
+            };
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = compile_shader(device, &layouts, &src, &l.shader);
+            if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+                anyhow::bail!("{}: {}", l.id, error);
+            }
+            layers.push(GpuLayer {
+                pipeline,
+                art,
+                placement,
+            });
+        }
+        Ok(Self {
+            manifest,
+            rig,
+            graph,
+            layers,
+            order,
+        })
+    }
+}
+
 pub const OUTPUT_SIZE: u32 = 1120;
 
 /// GPU resources for single-pass rendering into the shared 1120x1120 offscreen texture.
 /// The same rendered texture is both published to Syphon AND displayed directly in egui.
 pub struct AvatarGpuResources {
-    pub offscreen_hoodie: wgpu::RenderPipeline,
-    pub offscreen_portrait: wgpu::RenderPipeline,
+    pub scene: Scene,
     pub offscreen_tex: wgpu::Texture,
     pub offscreen_view: wgpu::TextureView,
     pub preview_view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
-    pub bind_group: wgpu::BindGroup,
-    pub hoodie_shader: bool,
     #[cfg(target_os = "macos")]
     pub syphon: SyphonOutput,
+    publish: bool,
 }
 
 impl AvatarGpuResources {
-    pub fn new(
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, dir: &Path) -> Result<Self> {
+        Self::create(device, queue, dir, !cfg!(test))
+    }
+    pub(super) fn create(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        png_bytes: &[u8],
-        hoodie: bool,
+        dir: &Path,
+        publish: bool,
     ) -> Result<Self> {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("avatar_bgl"),
@@ -209,58 +312,7 @@ impl AvatarGpuResources {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("avatar_pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[wgpu::PushConstantRange {
-                stages: wgpu::ShaderStages::FRAGMENT,
-                range: 0..std::mem::size_of::<AvatarUniforms>() as u32,
-            }],
-        });
-
-        let make_pipeline = |label: &str, src: &str, format: wgpu::TextureFormat| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-                cache: None,
-            })
-        };
-
         let offscreen_format = wgpu::TextureFormat::Bgra8Unorm;
-        let offscreen_hoodie = make_pipeline(
-            "avatar_hoodie_offscreen",
-            include_str!("../shaders/avatar.wgsl"),
-            offscreen_format,
-        );
-        let offscreen_portrait = make_pipeline(
-            "avatar_portrait_offscreen",
-            include_str!("../shaders/portrait.wgsl"),
-            offscreen_format,
-        );
         let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("avatar_syphon_target"),
             size: wgpu::Extent3d {
@@ -294,24 +346,23 @@ impl AvatarGpuResources {
             ..Default::default()
         });
 
-        let bind_group =
-            Self::build_bind_group(device, queue, &bind_group_layout, &sampler, png_bytes)?;
-
+        let scene = Scene::load(device, queue, dir, &bind_group_layout, &sampler)?;
         #[cfg(target_os = "macos")]
         let mut syphon = SyphonOutput::new("Hoodie Avatar");
         #[cfg(target_os = "macos")]
-        let _ = syphon.init(device);
+        if publish {
+            let _ = syphon.init(device);
+        }
 
         Ok(Self {
-            offscreen_hoodie,
-            offscreen_portrait,
+            publish,
+            scene,
             offscreen_tex,
             offscreen_view,
             preview_view,
             bind_group_layout,
             sampler,
-            bind_group,
-            hoodie_shader: hoodie,
+
             #[cfg(target_os = "macos")]
             syphon,
         })
@@ -338,11 +389,17 @@ impl AvatarGpuResources {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("avatar_syphon_encoder"),
         });
-        let pipeline = if self.hoodie_shader {
-            &self.offscreen_hoodie
-        } else {
-            &self.offscreen_portrait
-        };
+        let mut world = [Transform::ID; 24];
+        for (i, gpu) in self.scene.layers.iter_mut().enumerate() {
+            if let Some(place) = &mut gpu.placement {
+                world[i] = place.update(
+                    queue,
+                    &world[..i],
+                    &self.scene.manifest.layers[i],
+                    &self.scene.graph,
+                );
+            }
+        }
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("avatar_offscreen_pass"),
@@ -358,19 +415,27 @@ impl AvatarGpuResources {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            rpass.set_pipeline(pipeline);
-            rpass.set_bind_group(0, &self.bind_group, &[]);
-            rpass.set_push_constants(
-                wgpu::ShaderStages::FRAGMENT,
-                0,
-                bytemuck::bytes_of(uniforms),
-            );
-            rpass.draw(0..3, 0..1);
+            for &i in &self.scene.order {
+                let layer = &self.scene.layers[i];
+                rpass.set_pipeline(&layer.pipeline);
+                rpass.set_bind_group(0, &layer.art, &[]);
+                if let Some(placement) = &layer.placement {
+                    rpass.set_bind_group(1, &placement.group, &[]);
+                }
+                rpass.set_push_constants(
+                    wgpu::ShaderStages::FRAGMENT,
+                    0,
+                    bytemuck::bytes_of(uniforms),
+                );
+                rpass.draw(0..3, 0..1);
+            }
         }
         queue.submit(std::iter::once(encoder.finish()));
         #[cfg(target_os = "macos")]
         {
-            let _ = self.syphon.publish(device, queue, &self.offscreen_tex);
+            if self.publish {
+                let _ = self.syphon.publish(device, queue, &self.offscreen_tex);
+            }
         }
     }
 
@@ -383,20 +448,11 @@ impl AvatarGpuResources {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        png_bytes: &[u8],
-        hoodie: bool,
+        dir: &Path,
     ) -> Result<()> {
-        self.bind_group = Self::build_bind_group(
-            device,
-            queue,
-            &self.bind_group_layout,
-            &self.sampler,
-            png_bytes,
-        )?;
-        self.hoodie_shader = hoodie;
+        self.scene = Scene::load(device, queue, dir, &self.bind_group_layout, &self.sampler)?;
         Ok(())
     }
-
     fn build_bind_group(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -495,4 +551,54 @@ impl AvatarGpuResources {
             ],
         }))
     }
+}
+
+fn compile_shader(
+    device: &wgpu::Device,
+    layouts: &[&wgpu::BindGroupLayout],
+    src: &str,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("avatar_pipeline_layout"),
+        bind_group_layouts: layouts,
+        push_constant_ranges: &[wgpu::PushConstantRange {
+            stages: wgpu::ShaderStages::FRAGMENT,
+            range: 0..std::mem::size_of::<AvatarUniforms>() as u32,
+        }],
+    });
+
+    let make_pipeline = |label: &str, src: &str, format: wgpu::TextureFormat| {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        })
+    };
+
+    make_pipeline(label, src, wgpu::TextureFormat::Bgra8Unorm)
 }

@@ -1,0 +1,263 @@
+//! Reusable UI primitives modeled after NosTube Native (`ui_controls.rs`,
+//! `components/primitives/`, and `settings_ui/widgets.rs`).
+#![allow(dead_code)]
+
+use crate::ui::theme;
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    Neutral,
+    Accent,
+    Success,
+    Amber,
+    Live,
+}
+
+/// Consistent pane header with semibold title and muted subtitle.
+pub fn pane_header(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(
+            RichText::new(title)
+                .size(18.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        if let Some(sub) = subtitle {
+            ui.label(RichText::new(sub).size(12.0).color(theme::TEXT_SECONDARY));
+        }
+    });
+    ui.add_space(6.0);
+}
+
+/// Grouped setting card with optional muted section heading above it.
+pub fn section_card(ui: &mut Ui, heading: Option<&str>, add_contents: impl FnOnce(&mut Ui)) {
+    if let Some(h) = heading {
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(h)
+                    .size(11.5)
+                    .strong()
+                    .color(theme::TEXT_SECONDARY),
+            );
+        });
+        ui.add_space(4.0);
+    }
+    egui::Frame::new()
+        .fill(theme::CARD_BG)
+        .stroke(Stroke::new(1.0_f32, theme::CARD_BORDER))
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                add_contents(ui);
+            });
+        });
+    ui.add_space(10.0);
+}
+
+/// Hairline horizontal divider inside a card.
+pub fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::DIVIDER);
+}
+
+/// Single setting row with title + optional muted description on the left and a control on the right.
+pub fn setting_row(
+    ui: &mut Ui,
+    title: &str,
+    description: Option<&str>,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 80.0).max(120.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                RichText::new(title)
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            if let Some(desc) = description {
+                ui.label(RichText::new(desc).size(11.5).color(theme::TEXT_SECONDARY));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add_control(ui);
+        });
+    });
+}
+
+/// Authentic macOS-style 36×20 pill toggle switch matching NosTube Native.
+pub fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> egui::Response {
+    let desired = egui::vec2(36.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let p = ui.painter();
+    let track_color = if *checked {
+        if response.hovered() {
+            theme::ACCENT_HOVER
+        } else {
+            theme::ACCENT_FILL
+        }
+    } else if response.hovered() {
+        Color32::from_rgba_premultiplied(36, 36, 36, 36)
+    } else {
+        theme::TOGGLE_OFF_TRACK
+    };
+    p.rect_filled(rect, CornerRadius::same(10), track_color);
+    if !*checked {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0_f32, theme::CARD_BORDER),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let knob_x = if *checked {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.5, Color32::WHITE);
+    response
+}
+
+/// macOS / Hex-style segmented control with a raised active pill on a dark track.
+pub fn segmented_control<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(theme::CONTROL_TRACK_BG)
+        .stroke(Stroke::new(1.0_f32, theme::CARD_BORDER))
+        .corner_radius(theme::CONTROL_RADIUS)
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (val, label) in items {
+                    let active = *current == *val;
+                    let text = RichText::new(*label).size(12.0).strong().color(if active {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_SECONDARY
+                    });
+                    let mut btn = egui::Button::new(text)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(egui::vec2(0.0, 26.0));
+                    if active {
+                        btn = btn
+                            .fill(theme::CONTROL_PILL_BG)
+                            .stroke(Stroke::new(1.0_f32, theme::ACTIVE_PILL_BORDER));
+                    } else {
+                        btn = btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+                    }
+                    if ui.add(btn).clicked() && !active {
+                        *current = *val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
+/// Consistent action button matching NosTube Native's Primary / Secondary / Danger variants.
+pub fn action_button(ui: &mut Ui, label: &str, variant: ButtonVariant) -> egui::Response {
+    let (bg, border, fg) = match variant {
+        ButtonVariant::Primary => (theme::ACCENT_FILL, theme::ACCENT_FILL, theme::ON_ACCENT),
+        ButtonVariant::Secondary => (theme::BG_BUTTON, theme::CARD_BORDER, theme::TEXT_PRIMARY),
+        ButtonVariant::Danger => (theme::DANGER_SOFT, theme::DANGER_BORDER, theme::DANGER_TEXT),
+    };
+    let btn = egui::Button::new(RichText::new(label).size(12.5).strong().color(fg))
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(theme::BUTTON_RADIUS)
+        .min_size(egui::vec2(0.0, 30.0));
+    let resp = ui.add(btn);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Compact pill badge with optional status dot.
+pub fn badge(ui: &mut Ui, tone: BadgeTone, label: &str, with_dot: bool) {
+    let (bg, fg, dot) = match tone {
+        BadgeTone::Neutral => (theme::BG_BUTTON, theme::TEXT_SECONDARY, theme::TEXT_MUTED),
+        BadgeTone::Accent => (theme::ACCENT_TINT, theme::ACCENT_TEXT, theme::ACCENT_FILL),
+        BadgeTone::Success => (theme::SUCCESS_SOFT, theme::SUCCESS, theme::SUCCESS),
+        BadgeTone::Amber => (theme::AMBER_SOFT, theme::AMBER_TEXT, theme::AMBER),
+        BadgeTone::Live => (theme::DANGER_SOFT, theme::DANGER_TEXT, theme::DANGER),
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if with_dot {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, dot);
+                }
+                ui.label(RichText::new(label).size(11.0).strong().color(fg));
+            });
+        });
+}
+
+/// Read-only filesystem path row inside a settings card.
+pub fn path_info_row(ui: &mut Ui, label: &str, path: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(
+            RichText::new(label)
+                .size(12.0)
+                .strong()
+                .color(theme::TEXT_SECONDARY),
+        );
+        ui.label(RichText::new(path).size(11.5).color(theme::TEXT_MUTED));
+    });
+}
+
+/// Subtle tinted alert banner matching NosTube Native's palette.
+pub fn callout(ui: &mut Ui, tone: BadgeTone, text: &str) {
+    let (bg, border, fg) = match tone {
+        BadgeTone::Amber => (theme::AMBER_SOFT, theme::AMBER, theme::AMBER_TEXT),
+        BadgeTone::Live => (theme::DANGER_SOFT, theme::DANGER_BORDER, theme::DANGER_TEXT),
+        BadgeTone::Success => (theme::SUCCESS_SOFT, theme::SUCCESS, theme::SUCCESS),
+        _ => (theme::ACCENT_TINT, theme::ACCENT_BORDER, theme::ACCENT_TEXT),
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(theme::CONTROL_RADIUS)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(text).size(12.0).color(fg));
+        });
+}

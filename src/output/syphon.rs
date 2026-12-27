@@ -3,7 +3,7 @@ use super::AvatarOutput;
 use anyhow::{anyhow, Result};
 use eframe::wgpu;
 use foreign_types::ForeignType;
-use objc::runtime::{Class, Object, BOOL, NO, YES};
+use objc::runtime::{Class, Object, BOOL, YES};
 use std::ffi::CString;
 
 #[repr(C)]
@@ -201,7 +201,7 @@ impl AvatarOutput for SyphonOutput {
                     publishFrameTexture: mtl_tex
                     onCommandBuffer: cmd_buf
                     imageRegion: region
-                    flipped: NO
+                    flipped: YES
                 ];
                 let _: () = msg_send![cmd_buf, commit];
             }

@@ -1,5 +1,5 @@
 use crate::{
-    lighting::{geometry, num, sample},
+    lighting::{geometry, num, sample_into},
     mac, Action, Shared,
 };
 use anyhow::{bail, ensure, Result};
@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::{
     sync::mpsc,
-    time::{interval, sleep, timeout, MissedTickBehavior},
+    time::{sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -230,8 +230,6 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
     let mut events = a.bus.subscribe();
     let mut ready = false;
     let mut mic = Mic::default();
-    let mut tick = interval(ms(4));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let start = Instant::now();
     let mut locate = start;
     let mut capture = start;
@@ -240,19 +238,45 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
     let mut scene = String::new();
     let mut local = HashSet::new();
     let mut checked = HashMap::<String, Instant>::new();
-    let mut request = None;
+    let mut request: Option<Instant> = None;
     let mut geometry = Value::Null;
     let mut seq = 0;
     let mut subscribe = s["mic"] != "";
     let mut last_ping = start;
     let mut last_msg = start;
+    let mut decode_buf = Vec::new();
     loop {
+        // Compute exact next deadline instead of busy-polling at 250 Hz (4 ms).
+        let now = Instant::now();
+        let mut wake = if !ready {
+            start + ms(8000)
+        } else {
+            let mut next = last_ping + ms(5000);
+            next = next.min(last_msg + ms(16000));
+            if let Some(last_mic) = mic.last {
+                next = next.min(last_mic + ms(320));
+            }
+            if input != text(&s, "mic") || source != text(&s, "obsSource") {
+                next = now;
+            } else if !source.is_empty() {
+                next = next.min(locate);
+                if let Some(req_at) = request {
+                    next = next.min(req_at + ms(5000));
+                } else {
+                    next = next.min(capture);
+                }
+            }
+            next
+        };
+        if wake < now {
+            wake = now;
+        }
         tokio::select! {
-         _=tick.tick()=>{
+         _=sleep_until(tokio::time::Instant::from_std(wake))=>{
           let now=Instant::now();
           ensure!(last_msg.elapsed()<ms(16000)&& (ready||start.elapsed()<ms(8000)),"OBS timeout");
           if !ready{continue}
-          if last_ping.elapsed()>ms(5000){ws.send(Message::Ping(Default::default())).await?;last_ping=now}
+          if last_ping.elapsed()>=ms(5000){ws.send(Message::Ping(Default::default())).await?;last_ping=now}
           if input!=text(&s,"mic"){
            input=text(&s,"mic").to_owned();mic.version+=1;mic.last=None;mic.muted=None;
            mic.voice(a,&s,-80.,"Checking microphone…");
@@ -262,20 +286,19 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
            }
            if !input.is_empty(){ask(&mut ws,"GetInputMute",&format!("mic{}",mic.version),json!({"inputName":input})).await?}
           }
-          if mic.last.is_some_and(|t|t.elapsed()>ms(320)){mic.last=None;mic.voice(a,&s,-80.,"No level from OBS")}
+          if mic.last.is_some_and(|t|t.elapsed()>=ms(320)){mic.last=None;mic.voice(a,&s,-80.,"No level from OBS")}
           if source!=text(&s,"obsSource"){
            source=text(&s,"obsSource").to_owned();blank(a);geometry=Value::Null;locate=now;capture=now;request=None;seq+=1;
            a.report(json!({"light":""}));
           }
           if source.is_empty(){continue}
           if now>=locate{locate=now+ms(550);ask(&mut ws,"GetCurrentProgramScene","program",json!({})).await?}
-          if request.is_some_and(|t:Instant|t.elapsed()>ms(5000)){bail!("OBS image timeout")}
+          if request.is_some_and(|t:Instant|t.elapsed()>=ms(5000)){bail!("OBS image timeout")}
           if request.is_none()&&now>=capture{
            let editor=a.preview.lock().unwrap().is_some_and(|at|at.elapsed()<ms(1200));
-           let hz=num(&s,"lightHz");
-           let edge=if editor||hz<=8.{512.}else if hz<=18.{320.}else{240.};
+           let edge=if editor{512.}else{128.};
            let (w,h)=(num(&geometry,"width"),num(&geometry,"height"));
-           let mut args=json!({"sourceName":source,"imageFormat":"png","imageWidth":320});
+           let mut args=json!({"sourceName":source,"imageFormat":"png","imageWidth":128});
            if w>0.&&h>0.{let k=edge/w.max(h);args["imageWidth"]=json!((w*k).round().max(8.)as u32);args["imageHeight"]=json!((h*k).round().max(8.)as u32)}
            request=Some(now);seq+=1;
            ask(&mut ws,"GetSourceScreenshot",&format!("frame{seq}"),args).await?;
@@ -382,9 +405,10 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
              _ if id==format!("mic{}",mic.version)=>mic.mute(a,&s,r["inputMuted"].as_bool()),
              _ if id==format!("frame{seq}")=>{
               let Some(at)=request.take()else{continue};
-              let result=text(r,"imageData").split_once(',').and_then(|(_,b)|B64.decode(b).ok()).and_then(|bytes|sample(&bytes,&s,&geometry).ok().map(|p|(bytes,p)));
+              let editor=a.preview.lock().unwrap().is_some_and(|t|t.elapsed()<ms(1200));
+              let result=text(r,"imageData").split_once(',').and_then(|(_,b)|B64.decode(b).ok()).and_then(|bytes|sample_into(&bytes,&s,&geometry,&mut decode_buf).ok().map(|p|(bytes,p)));
               if let Some((bytes,p))=result{
-               *a.image.lock().unwrap()=Some((Instant::now(),bytes));
+               if editor{*a.image.lock().unwrap()=Some((Instant::now(),bytes))}
                a.send("palette",p.clone());if s["send"]==true{a.send("light",p)}
                a.report(json!({"light":"active"}));
                capture=at+Duration::from_secs_f64(1./num(&s,"lightHz"));

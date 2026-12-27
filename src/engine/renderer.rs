@@ -7,6 +7,52 @@ use eframe::wgpu;
 use serde_json::Value;
 use std::io::Cursor;
 
+/// Pre-parsed rig parameters (Copy, stack-only — parsed once on model load).
+#[derive(Copy, Clone, Debug)]
+pub struct RigParams {
+    pub skin: [f32; 3],
+    pub left: [f32; 2],
+    pub right: [f32; 2],
+    pub mouth: [f32; 2],
+    pub neck: [f32; 2],
+    pub eye_width: f32,
+    pub mouth_width: f32,
+    pub curve: f32,
+    pub facial: f32,
+}
+
+impl RigParams {
+    pub fn from_value(rig: &Value) -> Self {
+        let pair = |k: &str, d: [f32; 2]| -> [f32; 2] {
+            rig[k]
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .map(|a| {
+                    [
+                        a[0].as_f64().unwrap_or(d[0] as f64) as f32,
+                        a[1].as_f64().unwrap_or(d[1] as f64) as f32,
+                    ]
+                })
+                .unwrap_or(d)
+        };
+        Self {
+            skin: parse_hex(rig["skin"].as_str().unwrap_or("#ffd0ad")),
+            left: pair("left", [498.0, 646.0]),
+            right: pair("right", [759.0, 646.0]),
+            mouth: pair("mouth", [633.0, 783.0]),
+            neck: pair("neck", [627.0, 853.0]),
+            eye_width: rig["eyeWidth"].as_f64().unwrap_or(85.0) as f32,
+            mouth_width: rig["mouthWidth"].as_f64().unwrap_or(67.0) as f32,
+            curve: rig["curve"].as_f64().unwrap_or(17.0) as f32,
+            facial: if rig["face"].as_bool().unwrap_or(true) {
+                1.0
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct AvatarUniforms {
@@ -21,49 +67,22 @@ pub struct AvatarUniforms {
 }
 
 impl AvatarUniforms {
-    pub fn from_state(pose: Pose, rig: &Value, lights: &[f32; 19]) -> Self {
+    pub fn from_state(pose: Pose, rig: &RigParams, lights: &[f32; 19]) -> Self {
         let mut l = [[0.0f32; 4]; 6];
         for (i, slot) in l.iter_mut().enumerate() {
             slot[0] = lights[i * 3];
             slot[1] = lights[i * 3 + 1];
             slot[2] = lights[i * 3 + 2];
         }
-        let skin = parse_hex(rig["skin"].as_str().unwrap_or("#ffd0ad"));
-        let pair = |k: &str, d: [f32; 2]| -> [f32; 2] {
-            rig[k]
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .map(|a| {
-                    [
-                        a[0].as_f64().unwrap_or(d[0] as f64) as f32,
-                        a[1].as_f64().unwrap_or(d[1] as f64) as f32,
-                    ]
-                })
-                .unwrap_or(d)
-        };
-        let left = pair("left", [498.0, 646.0]);
-        let right = pair("right", [759.0, 646.0]);
-        let mouth = pair("mouth", [633.0, 783.0]);
-        let neck = pair("neck", [627.0, 853.0]);
-        let facial = if rig["face"].as_bool().unwrap_or(true) {
-            1.0
-        } else {
-            0.0
-        };
         Self {
             lights: l,
-            skin_lighting: [skin[0], skin[1], skin[2], lights[18]],
+            skin_lighting: [rig.skin[0], rig.skin[1], rig.skin[2], lights[18]],
             motion0: [pose.head, pose.nod, pose.eyes, pose.contact],
-            motion1: [pose.blink, pose.mouth, pose.hood, facial],
-            taps_eye: [
-                pose.taps[0],
-                pose.taps[1],
-                rig["eyeWidth"].as_f64().unwrap_or(85.0) as f32,
-                rig["mouthWidth"].as_f64().unwrap_or(67.0) as f32,
-            ],
-            eyes_lr: [left[0], left[1], right[0], right[1]],
-            lip_neck: [mouth[0], mouth[1], neck[0], neck[1]],
-            extra: [rig["curve"].as_f64().unwrap_or(17.0) as f32, 0.0, 0.0, 0.0],
+            motion1: [pose.blink, pose.mouth, pose.hood, rig.facial],
+            taps_eye: [pose.taps[0], pose.taps[1], rig.eye_width, rig.mouth_width],
+            eyes_lr: [rig.left[0], rig.left[1], rig.right[0], rig.right[1]],
+            lip_neck: [rig.mouth[0], rig.mouth[1], rig.neck[0], rig.neck[1]],
+            extra: [rig.curve, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -135,10 +154,9 @@ pub fn decode_avatar_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<u8>)> {
 
 pub const OUTPUT_SIZE: u32 = 1120;
 
-/// GPU resources stored in egui's PaintCallbackResources.
+/// GPU resources for single-pass rendering into the shared 1120x1120 offscreen texture.
+/// The same rendered texture is both published to Syphon AND displayed directly in egui.
 pub struct AvatarGpuResources {
-    pub pipeline_hoodie: wgpu::RenderPipeline,
-    pub pipeline_portrait: wgpu::RenderPipeline,
     pub offscreen_hoodie: wgpu::RenderPipeline,
     pub offscreen_portrait: wgpu::RenderPipeline,
     pub offscreen_tex: wgpu::Texture,
@@ -150,13 +168,14 @@ pub struct AvatarGpuResources {
     pub hoodie_shader: bool,
     #[cfg(target_os = "macos")]
     pub syphon: SyphonOutput,
+    #[cfg(target_os = "macos")]
+    pub syphon_reported: bool,
 }
 
 impl AvatarGpuResources {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        target_format: wgpu::TextureFormat,
         png_bytes: &[u8],
         hoodie: bool,
     ) -> Result<Self> {
@@ -240,14 +259,6 @@ impl AvatarGpuResources {
             })
         };
 
-        let pipeline_hoodie =
-            make_pipeline("avatar_hoodie", include_str!("../shaders/avatar.wgsl"), target_format);
-        let pipeline_portrait = make_pipeline(
-            "avatar_portrait",
-            include_str!("../shaders/portrait.wgsl"),
-            target_format,
-        );
-
         let offscreen_format = wgpu::TextureFormat::Bgra8Unorm;
         let offscreen_hoodie = make_pipeline(
             "avatar_hoodie_offscreen",
@@ -301,8 +312,6 @@ impl AvatarGpuResources {
         let syphon = SyphonOutput::new("Hoodie Avatar");
 
         Ok(Self {
-            pipeline_hoodie,
-            pipeline_portrait,
             offscreen_hoodie,
             offscreen_portrait,
             offscreen_tex,
@@ -314,16 +323,13 @@ impl AvatarGpuResources {
             hoodie_shader: hoodie,
             #[cfg(target_os = "macos")]
             syphon,
+            #[cfg(target_os = "macos")]
+            syphon_reported: false,
         })
     }
 
-    /// Renders the avatar to the transparent 1120x1120 offscreen texture and publishes it via Syphon.
-    pub fn render_and_publish(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        _egui_encoder: &mut wgpu::CommandEncoder,
-    ) {
+    /// Renders the avatar ONCE to the transparent 1120x1120 offscreen texture and publishes it via Syphon.
+    pub fn render_and_publish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("avatar_syphon_encoder"),
         });

@@ -49,11 +49,17 @@ impl App {
     }
     fn report(&self, patch: Value) {
         let mut st = self.status.lock().unwrap();
-        let before = st.clone();
-        for (k, v) in patch.as_object().unwrap() {
-            st[k] = v.clone();
+        let Some(obj) = patch.as_object() else {
+            return;
+        };
+        let mut changed = false;
+        for (k, v) in obj {
+            if st.get(k) != Some(v) {
+                st[k] = v.clone();
+                changed = true;
+            }
         }
-        if before != *st {
+        if changed {
             self.send("status", st.clone());
         }
     }

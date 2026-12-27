@@ -67,6 +67,70 @@ impl LiveAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypingMode {
+    Demo,
+    Keys,
+    Off,
+}
+
+/// Pre-parsed animation settings (Copy, stack-only — zero per-frame JSON lookups or allocations).
+#[derive(Debug, Clone, Copy)]
+pub struct AnimSettings {
+    pub running: bool,
+    pub typing: TypingMode,
+    pub mic_active: bool,
+    pub head: f32,
+    pub nod: f32,
+    pub eyes: f32,
+    pub contact: f32,
+    pub blink: f32,
+    pub mouth: f32,
+    pub hood: f32,
+    pub arms: f32,
+    pub auto_head: bool,
+    pub auto_nod: bool,
+    pub auto_eyes: bool,
+    pub auto_contact: bool,
+    pub auto_blink: bool,
+    pub auto_mouth: bool,
+    pub auto_hood: bool,
+    pub auto_arms: bool,
+}
+
+impl AnimSettings {
+    pub fn from_value(v: &Value) -> Self {
+        let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32 / 100.0;
+        let b = |k: &str| v[k].as_bool().unwrap_or(true);
+        let typing = match v["typing"].as_str().unwrap_or("demo") {
+            "keys" => TypingMode::Keys,
+            "off" => TypingMode::Off,
+            _ => TypingMode::Demo,
+        };
+        Self {
+            running: b("running"),
+            typing,
+            mic_active: !v["mic"].as_str().unwrap_or("").is_empty(),
+            head: f("head"),
+            nod: f("nod"),
+            eyes: f("eyes"),
+            contact: f("contact"),
+            blink: f("blink"),
+            mouth: f("mouth"),
+            hood: f("hood"),
+            arms: f("arms"),
+            auto_head: b("autohead"),
+            auto_nod: b("autonod"),
+            auto_eyes: b("autoeyes"),
+            auto_contact: b("autocontact"),
+            auto_blink: b("autoblink"),
+            auto_mouth: b("automouth"),
+            auto_hood: b("autohood"),
+            auto_arms: b("autoarms"),
+        }
+    }
+}
+
 /// Final resolved pose sent to the GPU shader (and optionally mirrored to OBS).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Pose {
@@ -207,15 +271,13 @@ impl AnimationEngine {
     pub fn step(
         &mut self,
         dt: f32,
-        settings: &Value,
+        cfg: &AnimSettings,
         typing_active: bool,
-        mic_active: bool,
         mouth_goal: f32,
     ) -> Pose {
         let dt = dt.clamp(0.0, 0.06);
-        let running = settings["running"].as_bool().unwrap_or(true);
-        let manual = |k: &str| settings[k].as_f64().unwrap_or(0.0) as f32 / 100.0;
-        let is_auto = |k: &str| settings[format!("auto{k}")].as_bool().unwrap_or(true);
+        let running = cfg.running;
+        let mic_active = cfg.mic_active;
 
         if running {
             self.t += dt;
@@ -237,11 +299,10 @@ impl AnimationEngine {
             }
         }
 
-        let typing_mode = settings["typing"].as_str().unwrap_or("demo");
-        let keyboard_typing = match typing_mode {
-            "keys" => typing_active,
-            "off" => false,
-            _ => self.demo_typing,
+        let keyboard_typing = match cfg.typing {
+            TypingMode::Keys => typing_active,
+            TypingMode::Off => false,
+            TypingMode::Demo => self.demo_typing,
         };
         let effective_typing = keyboard_typing || self.burst_typing_hold;
 
@@ -341,7 +402,7 @@ impl AnimationEngine {
         arms.offer(Priority::Idle, self.strokes[1] - self.strokes[0]);
 
         // Priority 1: Keyboard activity
-        if keyboard_typing && typing_mode == "keys" {
+        if keyboard_typing && cfg.typing == TypingMode::Keys {
             nod.offer(Priority::Keyboard, self.pitch.max(0.65));
             arms.offer(Priority::Keyboard, self.strokes[1] - self.strokes[0]);
         }
@@ -410,35 +471,35 @@ impl AnimationEngine {
             let wave = (p * std::f32::consts::PI * 3.0).sin() * (1.0 - p * 0.4);
             nod.offer(Priority::Manual, wave * 0.75);
         }
-        if !running || !is_auto("head") {
-            head.offer(Priority::Manual, manual("head"));
+        if !running || !cfg.auto_head {
+            head.offer(Priority::Manual, cfg.head);
         }
-        if !running || !is_auto("nod") {
-            nod.offer(Priority::Manual, manual("nod"));
+        if !running || !cfg.auto_nod {
+            nod.offer(Priority::Manual, cfg.nod);
         }
-        if !running || !is_auto("eyes") {
-            eyes.offer(Priority::Manual, manual("eyes"));
+        if !running || !cfg.auto_eyes {
+            eyes.offer(Priority::Manual, cfg.eyes);
         }
-        if !running || !is_auto("contact") {
-            contact.offer(Priority::Manual, manual("contact"));
+        if !running || !cfg.auto_contact {
+            contact.offer(Priority::Manual, cfg.contact);
         }
-        if !running || !is_auto("blink") {
-            blink.offer(Priority::Manual, manual("blink"));
+        if !running || !cfg.auto_blink {
+            blink.offer(Priority::Manual, cfg.blink);
         }
-        if !running || !is_auto("mouth") {
-            mouth.offer(Priority::Manual, manual("mouth"));
+        if !running || !cfg.auto_mouth {
+            mouth.offer(Priority::Manual, cfg.mouth);
         }
-        if !running || !is_auto("hood") {
-            hood.offer(Priority::Manual, manual("hood"));
+        if !running || !cfg.auto_hood {
+            hood.offer(Priority::Manual, cfg.hood);
         }
-        if !running || !is_auto("arms") {
-            arms.offer(Priority::Manual, manual("arms"));
+        if !running || !cfg.auto_arms {
+            arms.offer(Priority::Manual, cfg.arms);
         }
 
         let target_contact = contact.resolve(0.0);
         self.contact += (target_contact - self.contact) * (1.0 - (-dt * 12.0).exp());
         let final_arms = arms.resolve(0.0);
-        let taps = if running && is_auto("arms") {
+        let taps = if running && cfg.auto_arms {
             self.strokes
         } else {
             [(-final_arms).max(0.0), final_arms.max(0.0)]
@@ -448,7 +509,7 @@ impl AnimationEngine {
             head: head.resolve(0.0),
             nod: nod.resolve(0.0),
             eyes: eyes.resolve(0.0),
-            contact: if running && is_auto("contact") && !self.look_at_camera_hold && !self.look_at_camera_toggle {
+            contact: if running && cfg.auto_contact && !self.look_at_camera_hold && !self.look_at_camera_toggle {
                 self.contact
             } else {
                 target_contact
@@ -481,10 +542,10 @@ mod tests {
     #[test]
     fn manual_action_beats_expression() {
         let mut eng = AnimationEngine::default();
-        let cfg = defaults();
+        let cfg = AnimSettings::from_value(&defaults());
         eng.set_expression(Expression::Smirk);
         eng.look_at_camera_hold = true;
-        let pose = eng.step(0.016, &cfg, false, false, 0.0);
+        let pose = eng.step(0.016, &cfg, false, 0.0);
         assert_eq!(pose.contact, 1.0);
         assert_eq!(pose.head, 0.0);
     }

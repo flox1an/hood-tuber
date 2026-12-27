@@ -1,6 +1,11 @@
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
-use std::io::Cursor;
+use std::{io::Cursor, sync::OnceLock};
+
+fn gamma_lut() -> &'static [f64; 256] {
+    static LUT: OnceLock<[f64; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| (i as f64 / 255.0).powf(2.2)))
+}
 pub fn num(v: &Value, k: &str) -> f64 {
     v[k].as_f64().unwrap_or_default()
 }
@@ -74,7 +79,13 @@ pub fn geometry(bg: &Value, avatar: &Value) -> Option<Value> {
     (x < 1. && y < 1. && x + w > 0. && y + h > 0.).then(|| json!({"x":x,"y":y,"w":w,"h":h}))
 }
 // Match the six patches of the 112x112 editor, sampling in linear light.
+#[allow(dead_code)]
 pub fn sample(bytes: &[u8], s: &Value, geo: &Value) -> Result<Value> {
+    let mut scratch = Vec::new();
+    sample_into(bytes, s, geo, &mut scratch)
+}
+
+pub fn sample_into(bytes: &[u8], s: &Value, geo: &Value, buf: &mut Vec<u8>) -> Result<Value> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
@@ -82,10 +93,16 @@ pub fn sample(bytes: &[u8], s: &Value, geo: &Value) -> Result<Value> {
         reader.info().width <= 2048 && reader.info().height <= 2048,
         "invalid dimensions"
     );
-    let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
-    let info = reader.next_frame(&mut buf)?;
+    let needed = reader.output_buffer_size().unwrap_or(0);
+    if buf.len() < needed {
+        buf.resize(needed, 0);
+    }
+    let info = reader.next_frame(&mut buf[..needed])?;
     let (w, h) = (info.width as f64, info.height as f64);
+    let iw = info.width as usize;
     let channels = info.color_type.samples();
+    let has_alpha = channels == 2 || channels == 4;
+    let lut = gamma_lut();
     let side = w.min(h) * num(s, "size") / 100.;
     let b = &geo["box"];
     let (x, y, sw, sh) = if s["follow"] == true && b.is_object() {
@@ -104,20 +121,42 @@ pub fn sample(bytes: &[u8], s: &Value, geo: &Value) -> Result<Value> {
         )
     };
     let mut out = Vec::with_capacity(19);
+    let max_x = w - 1.;
+    let max_y = h - 1.;
     for (cx, cy) in [(27, 17), (13, 50), (18, 83), (84, 17), (98, 50), (93, 83)] {
         let mut rgb = [0f64; 3];
         for row in cy - 10..=cy + 10 {
+            let iy = (y + sh * (row as f64 + 0.5) / 112.).clamp(0., max_y) as usize;
+            let row_off = iy * iw;
             for col in cx - 9..=cx + 9 {
-                let ix = (x + sw * (col as f64 + 0.5) / 112.).clamp(0., w - 1.) as usize;
-                let iy = (y + sh * (row as f64 + 0.5) / 112.).clamp(0., h - 1.) as usize;
-                let pixel = &buf[(iy * info.width as usize + ix) * channels..];
-                let alpha = if channels == 2 || channels == 4 {
-                    pixel[channels - 1] as f64 / 255.
+                let ix = (x + sw * (col as f64 + 0.5) / 112.).clamp(0., max_x) as usize;
+                let idx = (row_off + ix) * channels;
+                let pixel = &buf[idx..idx + channels];
+                if has_alpha {
+                    let a = pixel[channels - 1];
+                    if a == 0 {
+                        continue;
+                    }
+                    let a_lin = lut[a as usize];
+                    if channels < 3 {
+                        let v = lut[pixel[0] as usize] * a_lin;
+                        rgb[0] += v;
+                        rgb[1] += v;
+                        rgb[2] += v;
+                    } else {
+                        rgb[0] += lut[pixel[0] as usize] * a_lin;
+                        rgb[1] += lut[pixel[1] as usize] * a_lin;
+                        rgb[2] += lut[pixel[2] as usize] * a_lin;
+                    }
+                } else if channels < 3 {
+                    let v = lut[pixel[0] as usize];
+                    rgb[0] += v;
+                    rgb[1] += v;
+                    rgb[2] += v;
                 } else {
-                    1.
-                };
-                for (i, c) in rgb.iter_mut().enumerate() {
-                    *c += (pixel[if channels < 3 { 0 } else { i }] as f64 * alpha / 255.).powf(2.2)
+                    rgb[0] += lut[pixel[0] as usize];
+                    rgb[1] += lut[pixel[1] as usize];
+                    rgb[2] += lut[pixel[2] as usize];
                 }
             }
         }

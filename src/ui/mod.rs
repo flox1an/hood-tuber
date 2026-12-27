@@ -3,18 +3,22 @@ mod wizard;
 
 use crate::{
     engine::{
-        animation::{AnimationEngine, Expression, LiveAction},
-        renderer::{AvatarGpuResources, AvatarUniforms},
+        animation::{AnimSettings, AnimationEngine, Expression, LiveAction},
+        renderer::{AvatarGpuResources, AvatarUniforms, RigParams},
     },
     mac, models, Action, Shared,
 };
 use eframe::{
     egui::{self, Color32, RichText, Stroke},
-    egui_wgpu::{self, Callback, CallbackTrait},
     wgpu,
 };
 use serde_json::{json, Value};
-use std::{fs, time::Instant};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+const TARGET_FRAME_TIME: Duration = Duration::from_micros(16_667); // 60 FPS
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -31,63 +35,6 @@ enum StudioTab {
     App,
 }
 
-struct AvatarPaintCallback {
-    uniforms: AvatarUniforms,
-    reload_model: Option<(Vec<u8>, bool)>,
-    shared: Shared,
-}
-
-impl CallbackTrait for AvatarPaintCallback {
-    fn prepare(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        egui_encoder: &mut wgpu::CommandEncoder,
-        callback_resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(res) = callback_resources.get_mut::<AvatarGpuResources>() {
-            if let Some((ref bytes, hoodie)) = self.reload_model {
-                let _ = res.reload_model(device, queue, bytes, hoodie);
-            }
-            queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
-            res.render_and_publish(device, queue, egui_encoder);
-            #[cfg(target_os = "macos")]
-            {
-                let uuid = res.syphon_uuid();
-                if !uuid.is_empty() {
-                    let cur = self.shared.status.lock().unwrap()["syphonUuid"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned();
-                    if cur != uuid {
-                        self.shared.report(json!({"syphonUuid": uuid}));
-                    }
-                }
-            }
-        }
-        Vec::new()
-    }
-
-    fn paint(
-        &self,
-        _info: egui::PaintCallbackInfo,
-        render_pass: &mut wgpu::RenderPass<'static>,
-        callback_resources: &egui_wgpu::CallbackResources,
-    ) {
-        if let Some(res) = callback_resources.get::<AvatarGpuResources>() {
-            let pipeline = if res.hoodie_shader {
-                &res.pipeline_hoodie
-            } else {
-                &res.pipeline_portrait
-            };
-            render_pass.set_pipeline(pipeline);
-            render_pass.set_bind_group(0, &res.bind_group, &[]);
-            render_pass.draw(0..3, 0..1);
-        }
-    }
-}
-
 pub struct HoodieApp {
     shared: Shared,
     anim: AnimationEngine,
@@ -98,13 +45,19 @@ pub struct HoodieApp {
     obs_port_text: String,
     avatar_name_text: String,
     loaded_model: String,
-    current_rig: Value,
+    cached_cfg: Value,
+    cached_anim: AnimSettings,
+    cached_status: Value,
+    cached_rig: RigParams,
+    cached_geo_scene: String,
+    cached_db: f32,
     lights: [f32; 19],
     mouth_goal: f32,
     typing_active: bool,
     model_notice: String,
     rx_events: tokio::sync::broadcast::Receiver<(&'static str, Value)>,
     pending_reload: Option<(Vec<u8>, bool)>,
+    preview_tex: Option<egui::TextureId>,
     fps: f32,
     copied_timer: f32,
     pub show_wizard: bool,
@@ -118,47 +71,72 @@ impl HoodieApp {
     pub fn new(cc: &eframe::CreationContext<'_>, shared: Shared) -> Self {
         apply_theme(&cc.egui_ctx);
         let cfg = shared.get();
+        let status = shared.status.lock().unwrap().clone();
+        let cached_anim = AnimSettings::from_value(&cfg);
         let initial_model = cfg["model"].as_str().unwrap_or("default").to_owned();
-        let (png_bytes, rig, hoodie) = load_model_bundle(&shared, &initial_model);
+        let (png_bytes, rig_val, hoodie) = load_model_bundle(&shared, &initial_model);
+        let cached_rig = RigParams::from_value(&rig_val);
 
+        let mut preview_tex = None;
         if let Some(wgpu_state) = &cc.wgpu_render_state {
             if let Ok(res) = AvatarGpuResources::new(
                 &wgpu_state.device,
                 &wgpu_state.queue,
-                wgpu_state.target_format,
                 &png_bytes,
                 hoodie,
             ) {
-                wgpu_state
-                    .renderer
-                    .write()
-                    .callback_resources
-                    .insert(res);
+                let mut renderer = wgpu_state.renderer.write();
+                let tex_id = renderer.register_native_texture(
+                    &wgpu_state.device,
+                    &res.offscreen_view,
+                    wgpu::FilterMode::Linear,
+                );
+                preview_tex = Some(tex_id);
+                renderer.callback_resources.insert(res);
             }
         }
 
         let obs_port_text = cfg["obsPort"].as_i64().unwrap_or(4455).to_string();
         let avatar_name_text = cfg["avatarName"].as_str().unwrap_or("Avatar").to_owned();
         let show_wizard = cfg["onboarded"] != true && cfg["enabled"] != true;
+        let cached_db = status["meter"]["db"].as_f64().unwrap_or(-70.0) as f32;
+        let cached_geo_scene = shared
+            .geo
+            .lock()
+            .unwrap()
+            .get("sceneName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
         let rx_events = shared.bus.subscribe();
 
         Self {
             shared,
             anim: AnimationEngine::default(),
-            mode: if show_wizard { AppMode::Studio } else { AppMode::Live },
+            mode: if show_wizard {
+                AppMode::Studio
+            } else {
+                AppMode::Live
+            },
             tab: StudioTab::Obs,
             last_frame: Instant::now(),
             obs_password: String::new(),
             obs_port_text,
             avatar_name_text,
             loaded_model: initial_model,
-            current_rig: rig,
+            cached_cfg: cfg,
+            cached_anim,
+            cached_status: status,
+            cached_rig,
+            cached_geo_scene,
+            cached_db,
             lights: [0.0; 19],
             mouth_goal: 0.0,
             typing_active: false,
             model_notice: String::new(),
             rx_events,
             pending_reload: None,
+            preview_tex,
             fps: 60.0,
             copied_timer: 0.0,
             show_wizard,
@@ -170,36 +148,66 @@ impl HoodieApp {
     }
 
     fn drain_events(&mut self) {
-        while let Ok((k, v)) = self.rx_events.try_recv() {
-            match k {
-                "palette" | "light" => {
-                    if let Some(arr) = v.as_array() {
-                        if arr.len() == 19 {
-                            for (i, x) in arr.iter().enumerate() {
-                                self.lights[i] = x.as_f64().unwrap_or(0.0) as f32;
+        use tokio::sync::broadcast::error::TryRecvError;
+        loop {
+            match self.rx_events.try_recv() {
+                Ok((k, v)) => match k {
+                    "palette" | "light" => {
+                        if let Some(arr) = v.as_array() {
+                            if arr.len() == 19 {
+                                for (i, x) in arr.iter().enumerate() {
+                                    self.lights[i] = x.as_f64().unwrap_or(0.0) as f32;
+                                }
                             }
                         }
                     }
-                }
-                "mouth" => {
-                    if let Some(m) = v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()) {
-                        self.mouth_goal = m as f32;
-                    }
-                }
-                "typing" => {
-                    self.typing_active = v.as_bool().unwrap_or(false);
-                }
-                "settings" => {
-                    if let Some(model) = v["model"].as_str() {
-                        if model != self.loaded_model {
-                            let (bytes, rig, hoodie) = load_model_bundle(&self.shared, model);
-                            self.current_rig = rig;
-                            self.loaded_model = model.to_owned();
-                            self.pending_reload = Some((bytes, hoodie));
+                    "mouth" => {
+                        if let Some(m) = v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()) {
+                            self.mouth_goal = m as f32;
                         }
                     }
+                    "meter" => {
+                        self.cached_db = v["db"].as_f64().unwrap_or(-70.0) as f32;
+                        self.cached_status["meter"] = v;
+                    }
+                    "typing" => {
+                        self.typing_active = v.as_bool().unwrap_or(false);
+                    }
+                    "geometry" => {
+                        self.cached_geo_scene = v
+                            .get("sceneName")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                    }
+                    "status" => {
+                        if let Some(db) = v["meter"]["db"].as_f64() {
+                            self.cached_db = db as f32;
+                        }
+                        self.cached_status = v;
+                    }
+                    "settings" => {
+                        if let Some(model) = v["model"].as_str() {
+                            if model != self.loaded_model {
+                                let (bytes, rig_val, hoodie) =
+                                    load_model_bundle(&self.shared, model);
+                                self.cached_rig = RigParams::from_value(&rig_val);
+                                self.loaded_model = model.to_owned();
+                                self.pending_reload = Some((bytes, hoodie));
+                            }
+                        }
+                        self.cached_anim = AnimSettings::from_value(&v);
+                        self.cached_cfg = v;
+                    }
+                    _ => {}
+                },
+                Err(TryRecvError::Lagged(_)) => {
+                    // Resync cleanly on lag without spinning
+                    self.cached_cfg = self.shared.get();
+                    self.cached_anim = AnimSettings::from_value(&self.cached_cfg);
+                    self.cached_status = self.shared.status.lock().unwrap().clone();
                 }
-                _ => {}
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
     }
@@ -208,18 +216,28 @@ impl HoodieApp {
         let _ = self.shared.patch(patch, false);
     }
 
-    fn draw_header(&mut self, ui: &mut egui::Ui, status: &Value) {
-        let connected = status["connected"] == true;
-        let avatars = status["avatars"].as_i64().unwrap_or(0);
-        let light_active = status["light"].as_str() == Some("active");
+    fn draw_header(&mut self, ui: &mut egui::Ui) {
+        let connected = self.cached_status["connected"] == true;
+        let avatars = self.cached_status["avatars"].as_i64().unwrap_or(0);
+        let light_active = self.cached_status["light"].as_str() == Some("active");
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Hoodie Avatar").strong().color(Color32::from_rgb(238, 242, 247)));
+            ui.heading(
+                RichText::new("Hoodie Avatar")
+                    .strong()
+                    .color(Color32::from_rgb(238, 242, 247)),
+            );
             ui.add_space(12.0);
-            if ui.selectable_label(self.mode == AppMode::Live && !self.show_wizard, "Live").clicked() {
+            if ui
+                .selectable_label(self.mode == AppMode::Live && !self.show_wizard, "Live")
+                .clicked()
+            {
                 self.mode = AppMode::Live;
                 self.show_wizard = false;
             }
-            if ui.selectable_label(self.mode == AppMode::Studio && !self.show_wizard, "Studio").clicked() {
+            if ui
+                .selectable_label(self.mode == AppMode::Studio && !self.show_wizard, "Studio")
+                .clicked()
+            {
                 self.mode = AppMode::Studio;
                 self.show_wizard = false;
             }
@@ -241,7 +259,7 @@ impl HoodieApp {
         });
     }
 
-    fn draw_preview(&mut self, ui: &mut egui::Ui, pose: crate::engine::animation::Pose) {
+    fn draw_preview(&self, ui: &mut egui::Ui) {
         let side = ui.available_width().min(ui.available_height()).max(220.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
         ui.painter().rect(
@@ -251,55 +269,75 @@ impl HoodieApp {
             Stroke::new(1.0_f32, Color32::from_rgb(37, 46, 63)),
             egui::StrokeKind::Inside,
         );
-        let uniforms = AvatarUniforms::from_state(pose, &self.current_rig, &self.lights);
-        let cb = AvatarPaintCallback {
-            uniforms,
-            reload_model: self.pending_reload.take(),
-            shared: self.shared.clone(),
-        };
-        ui.painter()
-            .add(Callback::new_paint_callback(rect.shrink(2.0), cb));
+        // Blit the already-rendered 1120x1120 Syphon texture directly (zero second shader pass!)
+        if let Some(tex_id) = self.preview_tex {
+            ui.painter().image(
+                tex_id,
+                rect.shrink(2.0),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
     }
 
     fn draw_live_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("EXPRESSIONS").small().strong().color(Color32::from_rgb(154, 239, 206)));
+        ui.label(
+            RichText::new("EXPRESSIONS")
+                .small()
+                .strong()
+                .color(Color32::from_rgb(154, 239, 206)),
+        );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for expr in Expression::ALL {
                 let active = self.anim.expression == *expr;
-                let btn = egui::Button::new(expr.label())
-                    .min_size(egui::vec2(96.0, 36.0))
-                    .fill(if active {
-                        Color32::from_rgb(154, 239, 206)
+                let btn = egui::Button::new(
+                    RichText::new(expr.label()).color(if active {
+                        Color32::from_rgb(8, 36, 29)
                     } else {
-                        Color32::from_rgb(26, 33, 48)
-                    });
-                let text_col = if active {
-                    Color32::from_rgb(8, 36, 29)
+                        Color32::from_rgb(238, 242, 247)
+                    }),
+                )
+                .min_size(egui::vec2(96.0, 36.0))
+                .fill(if active {
+                    Color32::from_rgb(154, 239, 206)
                 } else {
-                    Color32::from_rgb(238, 242, 247)
-                };
-                if ui.add(btn.stroke(Stroke::new(1.0_f32, Color32::from_rgb(53, 65, 88)))).on_hover_text(format!("Set expression: {}", expr.label())).clicked() {
+                    Color32::from_rgb(26, 33, 48)
+                })
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(53, 65, 88)));
+                if ui
+                    .add(btn)
+                    .on_hover_text(format!("Set expression: {}", expr.label()))
+                    .clicked()
+                {
                     self.anim.set_expression(*expr);
                 }
-                let _ = text_col;
             }
         });
 
         ui.add_space(16.0);
-        ui.label(RichText::new("ACTIONS").small().strong().color(Color32::from_rgb(154, 239, 206)));
+        ui.label(
+            RichText::new("ACTIONS")
+                .small()
+                .strong()
+                .color(Color32::from_rgb(154, 239, 206)),
+        );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let look_on = self.anim.look_at_camera_toggle || self.anim.look_at_camera_hold;
             if ui
                 .add(
-                    egui::Button::new(if look_on { "Looking at camera" } else { "Look at camera" })
-                        .min_size(egui::vec2(140.0, 38.0))
-                        .fill(if look_on {
-                            Color32::from_rgb(38, 66, 62)
-                        } else {
-                            Color32::from_rgb(26, 33, 48)
-                        }),
+                    egui::Button::new(if look_on {
+                        "Looking at camera"
+                    } else {
+                        "Look at camera"
+                    })
+                    .min_size(egui::vec2(140.0, 38.0))
+                    .fill(if look_on {
+                        Color32::from_rgb(38, 66, 62)
+                    } else {
+                        Color32::from_rgb(26, 33, 48)
+                    }),
                 )
                 .clicked()
             {
@@ -320,13 +358,17 @@ impl HoodieApp {
             let burst_on = self.anim.burst_typing_hold;
             if ui
                 .add(
-                    egui::Button::new(if burst_on { "Fast typing: ON" } else { "Fast typing" })
-                        .min_size(egui::vec2(128.0, 38.0))
-                        .fill(if burst_on {
-                            Color32::from_rgb(38, 66, 62)
-                        } else {
-                            Color32::from_rgb(26, 33, 48)
-                        }),
+                    egui::Button::new(if burst_on {
+                        "Fast typing: ON"
+                    } else {
+                        "Fast typing"
+                    })
+                    .min_size(egui::vec2(128.0, 38.0))
+                    .fill(if burst_on {
+                        Color32::from_rgb(38, 66, 62)
+                    } else {
+                        Color32::from_rgb(26, 33, 48)
+                    }),
                 )
                 .clicked()
             {
@@ -344,21 +386,21 @@ impl HoodieApp {
         ui.add_space(16.0);
         ui.separator();
         ui.add_space(8.0);
-        let url = self.shared.url("avatar");
         ui.horizontal(|ui| {
-            ui.label(RichText::new("OBS URL:").small().color(Color32::from_rgb(154, 168, 190)));
-            ui.monospace(&url);
-            if ui
-                .button(if self.copied_timer > 0.0 { "Copied" } else { "Copy" })
-                .clicked()
-            {
-                ui.ctx().copy_text(url);
-                self.copied_timer = 1.6;
-            }
+            ui.label(
+                RichText::new("Output:")
+                    .small()
+                    .color(Color32::from_rgb(154, 168, 190)),
+            );
+            ui.label(
+                RichText::new("Syphon Metal · Hoodie Avatar (1120 × 1120)")
+                    .small()
+                    .color(Color32::from_rgb(154, 239, 206)),
+            );
         });
     }
 
-    fn draw_studio_panel(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
+    fn draw_studio_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, StudioTab::Obs, "OBS");
             ui.selectable_value(&mut self.tab, StudioTab::Mic, "Mic");
@@ -368,20 +410,24 @@ impl HoodieApp {
         });
         ui.separator();
 
+        let cfg = self.cached_cfg.clone();
+        let status = self.cached_status.clone();
         egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-            StudioTab::Obs => self.draw_tab_obs(ui, cfg, status),
-            StudioTab::Mic => self.draw_tab_mic(ui, cfg, status),
-            StudioTab::Light => self.draw_tab_light(ui, cfg, status),
-            StudioTab::Motion => self.draw_tab_motion(ui, cfg, status),
-            StudioTab::App => self.draw_tab_app(ui, status),
+            StudioTab::Obs => self.draw_tab_obs_inner(ui, &cfg, &status, false),
+            StudioTab::Mic => self.draw_tab_mic_inner(ui, &cfg, &status),
+            StudioTab::Light => self.draw_tab_light_inner(ui, &cfg, &status),
+            StudioTab::Motion => self.draw_tab_motion(ui, &cfg, &status),
+            StudioTab::App => self.draw_tab_app(ui, &status),
         });
     }
 
-    fn draw_tab_obs(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
-        self.draw_tab_obs_inner(ui, cfg, status, false);
-    }
-
-    pub fn draw_tab_obs_inner(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value, source_only: bool) {
+    pub fn draw_tab_obs_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        cfg: &Value,
+        status: &Value,
+        source_only: bool,
+    ) {
         let connected = status["connected"] == true;
         if !source_only {
             ui.label(
@@ -411,7 +457,10 @@ impl HoodieApp {
                             true,
                         );
                     }
-                    let _ = self.shared.cmd.send(Action::Connect(self.obs_password.clone()));
+                    let _ = self
+                        .shared
+                        .cmd
+                        .send(Action::Connect(self.obs_password.clone()));
                     self.obs_password.clear();
                 }
             }
@@ -420,17 +469,22 @@ impl HoodieApp {
                 let _ = self.shared.cmd.send(Action::Forget);
             }
         } else {
-            ui.label("OBS Browser Source Name");
+            ui.label("OBS Source Name");
             if ui.text_edit_singleline(&mut self.avatar_name_text).lost_focus() {
                 let clean = self.avatar_name_text.trim();
                 self.patch(json!({"avatarName": if clean.is_empty() { "Avatar" } else { clean }}));
             }
             if ui.button("Create Avatar Source in OBS").clicked() {
-                self.shared.report(json!({"sourceFeedback": "Creating Browser Source in OBS…"}));
+                self.shared
+                    .report(json!({"sourceFeedback": "Creating Syphon source in OBS…"}));
                 self.shared.send("create_source", Value::Null);
             }
             if let Some(fb) = status["sourceFeedback"].as_str().filter(|s| !s.is_empty()) {
-                ui.label(RichText::new(fb).small().color(Color32::from_rgb(154, 168, 190)));
+                ui.label(
+                    RichText::new(fb)
+                        .small()
+                        .color(Color32::from_rgb(154, 168, 190)),
+                );
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -445,13 +499,12 @@ impl HoodieApp {
         }
     }
 
-    fn draw_tab_mic(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
-        self.draw_tab_mic_inner(ui, cfg, status);
-    }
-
     pub fn draw_tab_mic_inner(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
         let mut voice_on = cfg["voiceEnabled"].as_bool().unwrap_or(true);
-        if ui.checkbox(&mut voice_on, "Enable microphone lip-sync").changed() {
+        if ui
+            .checkbox(&mut voice_on, "Enable microphone lip-sync")
+            .changed()
+        {
             self.patch(json!({"voiceEnabled": voice_on, "automouth": true}));
         }
         let current_mic = cfg["mic"].as_str().unwrap_or("").to_owned();
@@ -462,7 +515,10 @@ impl HoodieApp {
                 &current_mic
             })
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current_mic.is_empty(), "Microphone off").clicked() {
+                if ui
+                    .selectable_label(current_mic.is_empty(), "Microphone off")
+                    .clicked()
+                {
                     self.patch(json!({"mic": "", "automouth": true}));
                 }
                 if let Some(inputs) = status["inputs"].as_array() {
@@ -475,8 +531,7 @@ impl HoodieApp {
             });
         ui.add_space(10.0);
         let mut gate = cfg["gate"].as_i64().unwrap_or(-45) as i32;
-        let db = status["meter"]["db"].as_f64().unwrap_or(-70.0) as f32;
-        draw_mic_meter(ui, db, gate as f32);
+        draw_mic_meter(ui, self.cached_db, gate as f32);
         if ui
             .add(egui::Slider::new(&mut gate, -65..=-20).text("Opening threshold (dB)"))
             .changed()
@@ -490,10 +545,6 @@ impl HoodieApp {
         );
     }
 
-    fn draw_tab_light(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
-        self.draw_tab_light_inner(ui, cfg, status);
-    }
-
     pub fn draw_tab_light_inner(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
         let current_src = cfg["obsSource"].as_str().unwrap_or("").to_owned();
         egui::ComboBox::from_label("OBS Background Source")
@@ -503,7 +554,10 @@ impl HoodieApp {
                 &current_src
             })
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current_src.is_empty(), "No OBS background").clicked() {
+                if ui
+                    .selectable_label(current_src.is_empty(), "No OBS background")
+                    .clicked()
+                {
                     self.patch(json!({"obsSource": ""}));
                 }
                 for key in ["scenes", "inputs"] {
@@ -517,16 +571,10 @@ impl HoodieApp {
                 }
             });
 
-        let geo_scene = self
-            .shared
-            .geo
-            .lock()
-            .unwrap()
-            .get("sceneName")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        if !current_src.is_empty() && !geo_scene.is_empty() && current_src == geo_scene {
+        if !current_src.is_empty()
+            && !self.cached_geo_scene.is_empty()
+            && current_src == self.cached_geo_scene
+        {
             ui.colored_label(
                 Color32::from_rgb(245, 185, 113),
                 "Feedback loop detected: this scene also contains your Avatar. Separate your backgrounds into their own scene.",
@@ -548,7 +596,10 @@ impl HoodieApp {
             self.patch(json!({"lightHz": hz}));
         }
         let mut follow = cfg["follow"].as_bool().unwrap_or(true);
-        if ui.checkbox(&mut follow, "Follow avatar position from OBS").changed() {
+        if ui
+            .checkbox(&mut follow, "Follow avatar position from OBS")
+            .changed()
+        {
             self.patch(json!({"follow": follow}));
         }
         if !follow {
@@ -621,7 +672,11 @@ impl HoodieApp {
             }
         });
         if !self.model_notice.is_empty() {
-            ui.label(RichText::new(&self.model_notice).small().color(Color32::from_rgb(154, 168, 190)));
+            ui.label(
+                RichText::new(&self.model_notice)
+                    .small()
+                    .color(Color32::from_rgb(154, 168, 190)),
+            );
         }
 
         ui.add_space(6.0);
@@ -661,7 +716,10 @@ impl HoodieApp {
                 if ui.checkbox(&mut auto, "Auto").changed() {
                     self.patch(json!({ format!("auto{key}"): auto, key: val }));
                 }
-                if ui.add(egui::Slider::new(&mut val, min..=max).text(label)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut val, min..=max).text(label))
+                    .changed()
+                {
                     self.patch(json!({ key: val, format!("auto{key}"): false }));
                 }
             });
@@ -682,7 +740,7 @@ impl HoodieApp {
                 .color(Color32::from_rgb(154, 168, 190)),
         );
         ui.label(
-            RichText::new("Rendering: Native Rust · wgpu + WGSL · Metal")
+            RichText::new("Rendering: Native Rust · single-pass wgpu + WGSL · Metal + Syphon")
                 .small()
                 .color(Color32::from_rgb(154, 239, 206)),
         );
@@ -699,44 +757,70 @@ impl HoodieApp {
 }
 
 impl eframe::App for HoodieApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().clamp(0.001, 0.06);
-        self.last_frame = now;
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
+        let dt = frame_start
+            .duration_since(self.last_frame)
+            .as_secs_f32()
+            .clamp(0.001, 0.06);
+        self.last_frame = frame_start;
         self.fps = self.fps * 0.9 + (1.0 / dt) * 0.1;
         if self.copied_timer > 0.0 {
             self.copied_timer = (self.copied_timer - dt).max(0.0);
         }
 
+        // Drain only incoming state changes (zero per-frame Mutex cloning!)
         self.drain_events();
-        let cfg = self.shared.get();
-        let status = self.shared.status.lock().unwrap().clone();
-        let mic_active = !cfg["mic"].as_str().unwrap_or("").is_empty();
+
+        // Allocation-free animation step
         let pose = self
             .anim
-            .step(dt, &cfg, self.typing_active, mic_active, self.mouth_goal);
+            .step(dt, &self.cached_anim, self.typing_active, self.mouth_goal);
+
+        // Single-pass GPU render into offscreen_tex + Syphon publish
+        if let Some(wgpu_state) = frame.wgpu_render_state() {
+            let uniforms = AvatarUniforms::from_state(pose, &self.cached_rig, &self.lights);
+            let reload = self.pending_reload.take();
+            let mut renderer = wgpu_state.renderer.write();
+            if let Some(res) = renderer.callback_resources.get_mut::<AvatarGpuResources>() {
+                if let Some((ref bytes, hoodie)) = reload {
+                    let _ = res.reload_model(&wgpu_state.device, &wgpu_state.queue, bytes, hoodie);
+                }
+                wgpu_state
+                    .queue
+                    .write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+                res.render_and_publish(&wgpu_state.device, &wgpu_state.queue);
+                #[cfg(target_os = "macos")]
+                if !res.syphon_reported {
+                    let uuid = res.syphon_uuid().to_owned();
+                    if !uuid.is_empty() {
+                        res.syphon_reported = true;
+                        self.shared.report(json!({"syphonUuid": uuid}));
+                    }
+                }
+            }
+        }
 
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(4.0);
-            self.draw_header(ui, &status);
+            self.draw_header(ui);
             ui.add_space(4.0);
         });
 
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let mut running = cfg["running"].as_bool().unwrap_or(true);
+                let mut running = self.cached_anim.running;
                 if ui.button(if running { "Pause" } else { "Resume" }).clicked() {
                     running = !running;
                     self.patch(json!({"running": running}));
                 }
-                let mut send = cfg["send"].as_bool().unwrap_or(true);
+                let mut send = self.cached_cfg["send"].as_bool().unwrap_or(true);
                 if ui.checkbox(&mut send, "Auto Light").changed() {
                     self.patch(json!({"send": send}));
                 }
-                let db = status["meter"]["db"].as_f64().unwrap_or(-70.0) as f32;
-                let gate = cfg["gate"].as_i64().unwrap_or(-45) as f32;
-                draw_mic_meter(ui, db, gate);
+                let gate = self.cached_cfg["gate"].as_i64().unwrap_or(-45) as f32;
+                draw_mic_meter(ui, self.cached_db, gate);
             });
             ui.add_space(4.0);
         });
@@ -748,24 +832,33 @@ impl eframe::App for HoodieApp {
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 if self.show_wizard {
+                    let cfg = self.cached_cfg.clone();
+                    let status = self.cached_status.clone();
                     wizard::draw_setup_guide(self, ui, &cfg, &status);
                 } else {
                     match self.mode {
                         AppMode::Live => self.draw_live_panel(ui),
-                        AppMode::Studio => self.draw_studio_panel(ui, &cfg, &status),
+                        AppMode::Studio => self.draw_studio_panel(ui),
                     }
                 }
             });
 
-        crop::draw_crop_window(self, ctx, &cfg);
+        if self.show_crop_editor {
+            let cfg = self.cached_cfg.clone();
+            crop::draw_crop_window(self, ctx, &cfg);
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.centered_and_justified(|ui| {
-                self.draw_preview(ui, pose);
+                self.draw_preview(ui);
             });
         });
 
-        ctx.request_repaint();
+        // Clean 60 FPS frame pacing (prevents 120Hz/minimized 100% CPU spin)
+        let wait = TARGET_FRAME_TIME
+            .saturating_sub(frame_start.elapsed())
+            .max(Duration::from_millis(2));
+        ctx.request_repaint_after(wait);
     }
 }
 
@@ -793,7 +886,7 @@ fn status_dot(ui: &mut egui::Ui, ok: bool, label: &str) {
     });
 }
 
-fn draw_mic_meter(ui: &mut egui::Ui, db: f32, open_db: f32) {
+pub fn draw_mic_meter(ui: &mut egui::Ui, db: f32, open_db: f32) {
     let width = ui.available_width().clamp(140.0, 420.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
     let pct = |v: f32| ((v + 70.0) / 70.0).clamp(0.0, 1.0);
@@ -806,18 +899,18 @@ fn draw_mic_meter(ui: &mut egui::Ui, db: f32, open_db: f32) {
     }
     let x_open = rect.left() + rect.width() * pct(open_db);
     let x_close = rect.left() + rect.width() * pct((open_db - 4.0).max(-70.0));
-    // Hysteresis band
     p.rect_filled(
-        egui::Rect::from_min_max(egui::pos2(x_close, rect.top()), egui::pos2(x_open, rect.bottom())),
+        egui::Rect::from_min_max(
+            egui::pos2(x_close, rect.top()),
+            egui::pos2(x_open, rect.bottom()),
+        ),
         0.0,
         Color32::from_rgba_unmultiplied(154, 239, 206, 40),
     );
-    // Dashed close marker
     p.line_segment(
         [egui::pos2(x_close, rect.top()), egui::pos2(x_close, rect.bottom())],
         Stroke::new(2.0_f32, Color32::from_rgb(245, 185, 113)),
     );
-    // Solid open marker
     p.line_segment(
         [egui::pos2(x_open, rect.top()), egui::pos2(x_open, rect.bottom())],
         Stroke::new(2.0_f32, Color32::from_rgb(154, 239, 206)),

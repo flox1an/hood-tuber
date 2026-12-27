@@ -54,14 +54,17 @@ impl SyphonOutput {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_active(&self) -> bool {
         self.active && !self.server.is_null()
     }
 
+    #[allow(dead_code)]
     pub fn last_error(&self) -> &str {
         &self.last_error
     }
 
+    #[allow(dead_code)]
     pub fn has_clients(&self) -> bool {
         if self.server.is_null() {
             return false;

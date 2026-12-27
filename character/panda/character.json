@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "Panda",
   "keyboard": false,
   "ambient": false,
@@ -24,6 +24,32 @@
       "toggle": true
     }
   ],
+  "neck": [
+    627,
+    686
+  ],
+  "face": {
+    "eyes": {
+      "left": [
+        470,
+        464
+      ],
+      "right": [
+        784,
+        464
+      ],
+      "width": 66
+    },
+    "mouth": {
+      "at": [
+        628,
+        559
+      ],
+      "width": 71,
+      "curve": 13
+    },
+    "skin": "#493934"
+  },
   "layers": [
     {
       "id": "base",
@@ -63,13 +89,46 @@
       "hz": 0.72,
       "damping": 1
     },
-    {"id": "rock", "input": "dance time 5.6 * sin *", "hz": 3, "damping": 0.8},
-    {"id": "headBeat", "input": "dance time 5.6 * 1.3 - sin *", "hz": 3, "damping": 0.7},
-    {"id": "hop", "input": "dance time 5.6 * sin sq *", "hz": 5, "damping": 0.7},
-    {"id": "pumpL", "input": "dance time 5.6 * sin 0 max *", "hz": 5, "damping": 0.6},
-    {"id": "pumpR", "input": "dance 0 time 5.6 * sin - 0 max *", "hz": 5, "damping": 0.6},
-    {"id": "earBeat", "input": "dance time 11.2 * sin *", "hz": 6, "damping": 0.4},
-    {"id": "joy", "input": "dance"}
+    {
+      "id": "rock",
+      "input": "dance time 5.6 * sin *",
+      "hz": 3,
+      "damping": 0.8
+    },
+    {
+      "id": "headBeat",
+      "input": "dance time 5.6 * 1.3 - sin *",
+      "hz": 3,
+      "damping": 0.7
+    },
+    {
+      "id": "hop",
+      "input": "dance time 5.6 * sin sq *",
+      "hz": 5,
+      "damping": 0.7
+    },
+    {
+      "id": "pumpL",
+      "input": "dance time 5.6 * sin 0 max *",
+      "hz": 5,
+      "damping": 0.6
+    },
+    {
+      "id": "pumpR",
+      "input": "dance 0 time 5.6 * sin - 0 max *",
+      "hz": 5,
+      "damping": 0.6
+    },
+    {
+      "id": "earBeat",
+      "input": "dance time 11.2 * sin *",
+      "hz": 6,
+      "damping": 0.4
+    },
+    {
+      "id": "joy",
+      "input": "dance"
+    }
   ],
   "pulses": [
     {
@@ -82,10 +141,10 @@
     }
   ],
   "outputs": [
-    "earL earBeat 0.6 * + -1 max 1.35 min param.earBounce *",
-    "earR earBeat 0.6 * - -1 max 1.35 min param.earBounce *",
-    "running autoArms * pawL 0 arms - 0 max ? pumpL + -0.4 max 1.1 min param.pawLift 1.5 min *",
-    "running autoArms * pawR arms 0 max ? pumpR + -0.4 max 1.1 min param.pawLift 1.5 min *",
+    "earL earBeat 0.6 * + -1 max 1.35 min ctl.earBounce *",
+    "earR earBeat 0.6 * - -1 max 1.35 min ctl.earBounce *",
+    "running autoArms * pawL 0 arms - 0 max ? pumpL + -0.4 max 1.1 min ctl.pawLift 1.5 min *",
+    "running autoArms * pawR arms 0 max ? pumpR + -0.4 max 1.1 min ctl.pawLift 1.5 min *",
     "bob",
     "wink",
     "rock",
@@ -95,5 +154,21 @@
     "form"
   ],
   "description": "Cuddly panda that waves its paws and wiggles its ears.",
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "controls": [
+    {
+      "id": "earBounce",
+      "label": "Ear bounce",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "pawLift",
+      "label": "Paw lift",
+      "min": 0.0,
+      "max": 1.5,
+      "default": 1.0
+    }
+  ]
 }

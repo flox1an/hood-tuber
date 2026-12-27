@@ -4,7 +4,6 @@ use crate::output::{syphon::SyphonOutput, AvatarOutput};
 use anyhow::{ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu;
-use serde_json::Value;
 use std::io::Cursor;
 
 /// Pre-parsed rig parameters (Copy, stack-only — parsed once on model load).
@@ -22,33 +21,20 @@ pub struct RigParams {
 }
 
 impl RigParams {
-    pub fn from_value(rig: &Value) -> Self {
-        let pair = |k: &str, d: [f32; 2]| -> [f32; 2] {
-            rig[k]
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .map(|a| {
-                    [
-                        a[0].as_f64().unwrap_or(d[0] as f64) as f32,
-                        a[1].as_f64().unwrap_or(d[1] as f64) as f32,
-                    ]
-                })
-                .unwrap_or(d)
-        };
+    /// Neutral landmarks stand in for a missing face: some shaders divide by
+    /// the widths even though nothing is drawn.
+    pub fn new(m: &Manifest) -> Self {
+        let face = m.face.as_ref();
         Self {
-            skin: parse_hex(rig["skin"].as_str().unwrap_or("#ffd0ad")),
-            left: pair("left", [498.0, 646.0]),
-            right: pair("right", [759.0, 646.0]),
-            mouth: pair("mouth", [633.0, 783.0]),
-            neck: pair("neck", [627.0, 853.0]),
-            eye_width: rig["eyeWidth"].as_f64().unwrap_or(85.0) as f32,
-            mouth_width: rig["mouthWidth"].as_f64().unwrap_or(67.0) as f32,
-            curve: rig["curve"].as_f64().unwrap_or(17.0) as f32,
-            facial: if rig["face"].as_bool().unwrap_or(true) {
-                1.0
-            } else {
-                0.0
-            },
+            skin: parse_hex(face.map_or("#ffd0ad", |f| &f.skin)),
+            left: face.map_or([490.0, 462.0], |f| f.eyes.left),
+            right: face.map_or([764.0, 462.0], |f| f.eyes.right),
+            mouth: face.map_or([627.0, 620.0], |f| f.mouth.at),
+            neck: m.neck,
+            eye_width: face.map_or(70.0, |f| f.eyes.width),
+            mouth_width: face.map_or(60.0, |f| f.mouth.width),
+            curve: face.map_or(0.0, |f| f.mouth.curve),
+            facial: if face.is_some() { 1.0 } else { 0.0 },
         }
     }
 }
@@ -193,9 +179,8 @@ impl Scene {
         sampler: &wgpu::Sampler,
     ) -> Result<Self> {
         let manifest = Arc::new(package::read(dir)?);
-        let data = crate::models::read(dir)?;
-        let rig = RigParams::from_value(&data);
-        let graph = Graph::compile(&manifest, &data)?;
+        let rig = RigParams::new(&manifest);
+        let graph = Graph::compile(&manifest)?;
         let extra = Placement::layout(device);
         let mut layers = vec![];
         let mut rims = std::collections::HashMap::new();

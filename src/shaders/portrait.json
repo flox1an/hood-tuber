@@ -1,6 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "Portrait",
+  "neck": [627, 740],
   "keyboard": true,
   "ambient": true,
   "armLabel": "Typing",

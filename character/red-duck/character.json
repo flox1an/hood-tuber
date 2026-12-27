@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "Red Duck",
   "description": "Small puzzled red duck that flaps its wings, waddles and dances.",
   "icon": "icon.png",
@@ -137,6 +137,32 @@
     "slide",
     "form"
   ],
+  "neck": [
+    627,
+    720
+  ],
+  "face": {
+    "eyes": {
+      "left": [
+        500,
+        446
+      ],
+      "right": [
+        754,
+        446
+      ],
+      "width": 66
+    },
+    "mouth": {
+      "at": [
+        627,
+        626
+      ],
+      "width": 120,
+      "curve": 6
+    },
+    "skin": "#ee1f3b"
+  },
   "layers": [
     {
       "id": "base",

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "Hoodie v2",
   "keyboard": true,
   "ambient": true,
@@ -23,6 +23,32 @@
       "action": "BurstTyping"
     }
   ],
+  "neck": [
+    627,
+    853
+  ],
+  "face": {
+    "eyes": {
+      "left": [
+        498,
+        646
+      ],
+      "right": [
+        759,
+        646
+      ],
+      "width": 85
+    },
+    "mouth": {
+      "at": [
+        633,
+        783
+      ],
+      "width": 67,
+      "curve": 17
+    },
+    "skin": "#ffd0ad"
+  },
   "layers": [
     {
       "id": "base",

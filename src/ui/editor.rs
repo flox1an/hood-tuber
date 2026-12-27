@@ -1,394 +1,234 @@
+//! Studio → Rig: a read-only look into a character package. Packages are
+//! authored in their files; nothing here writes to them.
 use super::*;
-use crate::{
-    config,
-    engine::{
-        graph::Graph,
-        package::{self, Deformer, Layer},
-        renderer::decode_avatar_png,
-    },
+use crate::engine::{
+    package::{self, Layer},
+    renderer::decode_avatar_png,
 };
-use anyhow::{ensure, Result};
-use egui::{ColorImage, DragValue, Slider, TextureHandle};
-use std::path::{Path, PathBuf};
+use anyhow::Result;
+use egui::{ColorImage, TextureHandle};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(super) struct Editor {
-    draft: Option<Draft>,
+    view: Option<View>,
+    /// Package folder and content stamp last read, also when reading it failed.
+    seen: Option<(PathBuf, u64)>,
+    checked: Option<Instant>,
     notice: String,
-    /// Whether the shown model differs from its shipped original; checked when loading it.
-    modified: Option<(PathBuf, bool)>,
+    /// Set when the shown model differs from its shipped original.
+    modified: Option<PathBuf>,
     confirm_reset: bool,
 }
-struct Draft {
+struct View {
     dir: PathBuf,
     m: Manifest,
-    rig: Value,
-    original: (Vec<u8>, Vec<u8>),
     selected: usize,
-    canvas: Option<Canvas>,
-    tool: Tool,
-    radius: f32,
+    shown: Shown,
+    textures: Option<Textures>,
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Tool {
-    Pivot,
-    Weight,
+enum Shown {
+    Art,
+    Mask,
     Clip,
 }
-struct Canvas {
+struct Textures {
     art: TextureHandle,
     overlay: Option<TextureHandle>,
-    pixels: Vec<u8>,
-    size: [usize; 2],
-    changed: bool,
-    dirty: bool,
-    erase: bool,
-}
-fn source(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
-    Ok((
-        fs::read(dir.join("character.json"))?,
-        fs::read(dir.join("rig.json"))?,
-    ))
 }
 fn image(dir: &Path, name: &str) -> Result<([usize; 2], Vec<u8>)> {
     let (w, h, rgba, _) = decode_avatar_png(&fs::read(package::asset(dir, name)?)?)?;
     Ok(([w as usize, h as usize], rgba))
 }
-impl Canvas {
-    fn load(ui: &egui::Ui, dir: &Path, l: &Layer, tool: Tool) -> Result<Self> {
+impl Textures {
+    fn load(ui: &egui::Ui, dir: &Path, l: &Layer, shown: Shown) -> Result<Self> {
         let (size, rgba) = image(dir, &l.image)?;
         let art = ui.ctx().load_texture(
             "layer",
             ColorImage::from_rgba_premultiplied(size, &rgba),
             Default::default(),
         );
-        let file = match tool {
-            Tool::Pivot => None,
-            Tool::Weight => l.mask.as_ref(),
-            Tool::Clip => l.clip.as_ref(),
+        let file = match shown {
+            Shown::Art => None,
+            Shown::Mask => l.mask.as_ref(),
+            Shown::Clip => l.clip.as_ref(),
         };
-        let (size, pixels) = if let Some(file) = file {
-            let (size, rgba) = image(dir, file)?;
-            (size, rgba.into_iter().step_by(4).collect())
-        } else {
-            ([512, 512], vec![255; 512 * 512])
-        };
-        Ok(Self {
-            art,
-            overlay: None,
-            pixels,
-            size,
-            changed: false,
-            dirty: true,
-            erase: true,
-        })
-    }
-    fn paint(&mut self, uv: egui::Vec2, r: f32) {
-        let [w, h] = self.size;
-        let x = uv.x * w as f32;
-        let y = uv.y * h as f32;
-        let rx = r * w as f32;
-        let ry = r * h as f32;
-        for j in (y - ry) as usize..h.min((y + ry).ceil() as usize) {
-            for i in (x - rx) as usize..w.min((x + rx).ceil() as usize) {
-                let dist = (((i as f32 - x) / rx).powi(2) + ((j as f32 - y) / ry).powi(2)).sqrt();
-                let strength = ((1. - dist) * 2.).clamp(0., 1.);
-                let p = &mut self.pixels[j * w + i];
-                let target = if self.erase { 0. } else { 255. };
-                *p = (*p as f32 + (target - *p as f32) * strength).round() as u8;
+        let overlay = match file {
+            Some(file) => {
+                let (size, rgba) = image(dir, file)?;
+                let pixels = rgba
+                    .into_iter()
+                    .step_by(4)
+                    .map(|x| Color32::from_rgba_unmultiplied(243, 68, 99, (255 - x) / 2))
+                    .collect();
+                Some(ui.ctx().load_texture(
+                    "mask",
+                    ColorImage { size, pixels },
+                    Default::default(),
+                ))
             }
-        }
-        self.changed = true;
-        self.dirty = true;
+            None => None,
+        };
+        Ok(Self { art, overlay })
     }
-    fn draw(&mut self, ui: &mut egui::Ui, pivot: &mut [f32; 2], tool: Tool, radius: &mut f32) {
+    fn draw(&self, ui: &mut egui::Ui, pivot: [f32; 2]) {
         let side = ui.available_width().min(340.);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click_and_drag());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
         let painter = ui.painter();
         painter.rect_filled(rect, 4., Color32::from_rgb(28, 38, 53));
         painter.image(self.art.id(), rect, uv, Color32::WHITE);
-        if tool != Tool::Pivot {
-            if self.dirty {
-                let pixels = self
-                    .pixels
-                    .iter()
-                    .map(|&x| Color32::from_rgba_unmultiplied(243, 68, 99, (255 - x) / 2))
-                    .collect();
-                self.overlay = Some(ui.ctx().load_texture(
-                    "mask",
-                    ColorImage {
-                        size: self.size,
-                        pixels,
-                    },
-                    Default::default(),
-                ));
-                self.dirty = false;
-            }
-            if let Some(t) = &self.overlay {
-                painter.image(t.id(), rect, uv, Color32::WHITE);
-            }
-            if let Some(p) = response.hover_pos() {
-                painter.circle_stroke(p, *radius * side, Stroke::new(1_f32, Color32::WHITE));
-            }
-        }
-        if let Some(p) = response
-            .interact_pointer_pos()
-            .filter(|_| response.clicked() || response.dragged())
-        {
-            let point = (rect.clamp(p) - rect.min) / side;
-            if tool == Tool::Pivot {
-                *pivot = [point.x, point.y]
-            } else {
-                self.paint(point, *radius);
-            }
+        if let Some(t) = &self.overlay {
+            painter.image(t.id(), rect, uv, Color32::WHITE);
         }
         let center = rect.min + egui::vec2(pivot[0], pivot[1]) * side;
         painter.circle_filled(center, 6., Color32::BLACK);
         painter.circle_filled(center, 4., Color32::from_rgb(154, 239, 206));
-        if tool != Tool::Pivot {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.erase, true, "Erase");
-                ui.selectable_value(&mut self.erase, false, "Paint");
-                if ui.button("Clear").clicked() {
-                    self.pixels.fill(0);
-                    self.dirty = true;
-                    self.changed = true;
-                }
-                if ui.button("Fill").clicked() {
-                    self.pixels.fill(255);
-                    self.dirty = true;
-                    self.changed = true;
-                }
-            });
-            ui.add(Slider::new(radius, 0.01..=0.25).text("Brush"));
-            ui.weak(if tool == Tool::Weight {
-                "Red areas stay fixed during motion."
-            } else {
-                "Red areas become transparent."
-            });
-        }
-    }
-    fn save(&self, dir: &Path) -> Result<String> {
-        let mut out = vec![];
-        png::Encoder::new(&mut out, self.size[0] as u32, self.size[1] as u32)
-            .write_header()?
-            .write_image_data(&self.pixels)?;
-        unique_file(dir, "mask", &out)
     }
 }
-fn unique_file(dir: &Path, prefix: &str, data: &[u8]) -> Result<String> {
-    use std::io::Write;
-    for i in 1..10000 {
-        let name = format!("{prefix}-{i}.png");
-        match fs::File::create_new(dir.join(&name)) {
-            Ok(mut f) => {
-                f.write_all(data)?;
-                return Ok(name);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    anyhow::bail!("No free filename")
-}
-impl Draft {
+impl View {
     fn load(dir: PathBuf) -> Result<Self> {
         Ok(Self {
-            original: source(&dir)?,
             m: package::read(&dir)?,
-            rig: models::read(&dir)?,
             dir,
             selected: 0,
-            canvas: None,
-            tool: Tool::Pivot,
-            radius: 0.06,
+            shown: Shown::Art,
+            textures: None,
         })
     }
-    fn apply(&mut self) -> Result<()> {
-        ensure!(
-            source(&self.dir)? == self.original,
-            "Files changed outside the editor. Reload first."
-        );
-        self.m.check()?;
-        models::validate(&self.rig)?;
-        let graph = Graph::compile(&self.m, &self.rig)?;
-        for l in &self.m.layers {
-            for d in &l.deformers {
-                graph.index(&d.input)?;
-            }
-        }
-        if let Some(canvas) = self.canvas.as_mut().filter(|c| c.changed) {
-            let name = canvas.save(&self.dir)?;
-            let l = &mut self.m.layers[self.selected];
-            if self.tool == Tool::Weight {
-                l.mask = Some(name)
-            } else {
-                l.clip = Some(name)
-            }
-            canvas.changed = false;
-        }
-        if serde_json::from_slice::<Value>(&self.original.1)? != self.rig {
-            config::store(&self.dir.join("rig.json"), &self.rig)?;
-        }
-        config::store(
-            &self.dir.join("character.json"),
-            &serde_json::to_value(&self.m)?,
-        )?;
-        self.original = source(&self.dir)?;
-        Ok(())
-    }
-    fn controls(&mut self, ui: &mut egui::Ui) -> Result<()> {
-        let before = (self.selected, self.tool);
-        let dirty = self.canvas.as_ref().is_some_and(|c| c.changed);
-        let mut add = false;
-        ui.add_enabled_ui(!dirty, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (i, l) in self.m.layers.iter().enumerate() {
-                    ui.selectable_value(&mut self.selected, i, &l.id);
-                }
-                add = ui
-                    .add_enabled(self.m.layers.len() < 24, egui::Button::new("+ PNG"))
-                    .clicked();
-            });
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tool, Tool::Pivot, "Pivot");
-                ui.selectable_value(&mut self.tool, Tool::Weight, "Motion mask");
-                ui.selectable_value(&mut self.tool, Tool::Clip, "Visibility");
-            });
-        });
-        if dirty {
-            ui.weak("Apply or reload before changing layer or mask.");
-        }
-        if add {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG", &["png"])
-                .pick_file()
-            {
-                let bytes = fs::read(path)?;
-                models::check_png(&bytes)?;
-                let image = unique_file(&self.dir, "part", &bytes)?;
-                let id = (1..)
-                    .map(|i| format!("part{i}"))
-                    .find(|id| self.m.layers.iter().all(|l| &l.id != id))
-                    .unwrap();
-                self.selected = self.m.layers.len();
-                self.m.layers.push(Layer {
-                    id,
-                    image,
-                    z: self.selected as i32,
-                    ..Default::default()
-                });
-                self.tool = Tool::Pivot;
-            }
-        }
-        if before != (self.selected, self.tool) {
-            self.canvas = None;
-        }
-        let (parents, rest) = self.m.layers.split_at_mut(self.selected);
-        let l = &mut rest[0];
-        if self.canvas.is_none() {
-            self.canvas = Some(Canvas::load(ui, &self.dir, l, self.tool)?);
-        }
-        self.canvas
-            .as_mut()
-            .unwrap()
-            .draw(ui, &mut l.pivot, self.tool, &mut self.radius);
-        ui.weak(format!("{} · {} · local coordinates", l.image, l.shader));
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("parent")
-                .selected_text(l.parent.as_deref().unwrap_or("Root"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut l.parent, None, "Root");
-                    for p in parents {
-                        ui.selectable_value(&mut l.parent, Some(p.id.clone()), &p.id);
-                    }
-                });
-            ui.label("Depth");
-            ui.add(DragValue::new(&mut l.z));
-        });
-        pair(ui, "Offset", &mut l.offset);
-        ui.add(Slider::new(&mut l.rotation, -180.0..=180.).text("Angle °"));
-        ui.add(
-            Slider::new(&mut l.scale, 0.01..=10.)
-                .logarithmic(true)
-                .text("Scale"),
-        );
-        ui.add(Slider::new(&mut l.opacity, 0.0..=1.).text("Opacity"));
-        ui.collapsing("Motion bindings", |ui| {
-            ui.weak("Use head, breath, mouth, nod or a named node.");
-            l.deformers.retain_mut(|d| {
-                let remove = ui
-                    .horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.input).desired_width(125.));
-                        ui.button("Remove").clicked()
-                    })
-                    .inner;
-                pair(ui, "Shift", &mut d.shift);
-                ui.add(Slider::new(&mut d.degrees, -90.0..=90.).text("Angle °"));
-                ui.add(Slider::new(&mut d.scale, -1.0..=1.).text("Scale Δ"));
-                !remove
-            });
-            if ui.button("+ Binding").clicked() {
-                l.deformers.push(Deformer {
-                    input: "head".into(),
-                    shift: [0.; 2],
-                    degrees: 5.,
-                    scale: 0.,
-                });
+    fn show(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        let before = (self.selected, self.shown);
+        self.selected = self.selected.min(self.m.layers.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            for (i, l) in self.m.layers.iter().enumerate() {
+                ui.selectable_value(&mut self.selected, i, &l.id);
             }
         });
-        if self.selected > 0
-            && self.selected + 1 == self.m.layers.len()
-            && !dirty
-            && ui.button("Remove last layer").clicked()
+        let l = &self.m.layers[self.selected];
+        if (self.shown == Shown::Mask && l.mask.is_none())
+            || (self.shown == Shown::Clip && l.clip.is_none())
         {
-            self.m.layers.pop();
-            self.selected = 0;
-            self.canvas = None;
+            self.shown = Shown::Art;
         }
-        ui.collapsing("Physics", |ui| {
-            if let Some(params) = self.rig["physics"].as_object_mut() {
-                for (k, v) in params {
-                    let mut value = v.as_f64().unwrap_or(1.);
-                    if ui.add(Slider::new(&mut value, 0.0..=2.).text(k)).changed() {
-                        *v = value.into();
-                    }
-                }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.shown, Shown::Art, "Art");
+            if l.mask.is_some() {
+                ui.selectable_value(&mut self.shown, Shown::Mask, "Motion mask");
             }
-            for n in &mut self.m.nodes {
-                ui.label(&n.id);
-                ui.add(Slider::new(&mut n.hz, 0.0..=8.).text("Hz"));
-                ui.add(Slider::new(&mut n.damping, 0.0..=2.).text("Damping"));
+            if l.clip.is_some() {
+                ui.selectable_value(&mut self.shown, Shown::Clip, "Visibility");
             }
         });
-        ui.checkbox(&mut self.m.keyboard, "Keyboard motion");
-        ui.checkbox(&mut self.m.ambient, "Sample OBS light");
+        if before != (self.selected, self.shown) {
+            self.textures = None;
+        }
+        if self.textures.is_none() {
+            self.textures = Some(Textures::load(ui, &self.dir, l, self.shown)?);
+        }
+        if let Some(textures) = &self.textures {
+            textures.draw(ui, l.pivot);
+        }
+        ui.weak(format!("{} · {} · local coordinates", l.image, l.shader));
+        ui.label(format!(
+            "Parent {} · depth {} · offset {:.3}, {:.3} · angle {}° · scale {} · opacity {}",
+            l.parent.as_deref().unwrap_or("root"),
+            l.z,
+            l.offset[0],
+            l.offset[1],
+            l.rotation,
+            l.scale,
+            l.opacity
+        ));
+        ui.monospace(format!(
+            "params {:?} · signals {:?} · rim {} · bounds {:?}",
+            l.params,
+            l.signals,
+            l.rim.as_deref().unwrap_or("none"),
+            l.bounds
+        ));
+        ui.collapsing("Motion bindings", |ui| {
+            for d in &l.deformers {
+                ui.monospace(format!(
+                    "{}: shift {:.4}, {:.4} · angle {}° · scale {}",
+                    d.input, d.shift[0], d.shift[1], d.degrees, d.scale
+                ));
+            }
+        });
+        ui.collapsing("Face and neck", |ui| {
+            ui.monospace(format!("neck {:?}", self.m.neck));
+            match &self.m.face {
+                Some(f) => {
+                    ui.monospace(format!(
+                        "eyes {:?} {:?} width {}",
+                        f.eyes.left, f.eyes.right, f.eyes.width
+                    ));
+                    ui.monospace(format!(
+                        "mouth {:?} width {} curve {}",
+                        f.mouth.at, f.mouth.width, f.mouth.curve
+                    ));
+                    ui.monospace(format!("skin {}", f.skin));
+                }
+                None => {
+                    ui.weak("No face animation");
+                }
+            }
+        });
+        ui.collapsing("Springs", |ui| {
+            for n in &self.m.nodes {
+                ui.strong(format!("{} · {} Hz · damping {}", n.id, n.hz, n.damping));
+                if let Some(gate) = &n.paused {
+                    ui.weak(format!("paused while {gate}"));
+                }
+                ui.monospace(&n.input);
+            }
+        });
+        ui.collapsing("Actions", |ui| {
+            for a in &self.m.actions {
+                let kind = match (&a.signal, a.toggle) {
+                    (_, true) => "switch",
+                    (Some(_), false) => "one-shot",
+                    (None, false) => "built in",
+                };
+                ui.label(format!(
+                    "{} · {kind} · signal {} · {} s",
+                    a.label,
+                    a.signal.as_deref().unwrap_or("none"),
+                    a.duration
+                ));
+            }
+        });
+        ui.collapsing("Controls", |ui| {
+            for c in &self.m.controls {
+                ui.label(format!(
+                    "{} (ctl.{}) · {}–{} · default {}",
+                    c.label, c.id, c.min, c.max, c.default
+                ));
+            }
+        });
+        ui.collapsing("Shader outputs and pulses", |ui| {
+            for (i, output) in self.m.outputs.iter().enumerate() {
+                ui.monospace(format!("{}: {output}", i + 1));
+            }
+            for p in &self.m.pulses {
+                ui.monospace(format!(
+                    "pulse {} · every {} ± {} s · {} s long",
+                    p.id, p.interval, p.variation, p.duration
+                ));
+            }
+        });
         Ok(())
     }
-}
-fn pair(ui: &mut egui::Ui, label: &str, v: &mut [f32; 2]) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        for n in v {
-            ui.add(DragValue::new(n).speed(0.002).fixed_decimals(3));
-        }
-    });
 }
 impl Editor {
     pub(super) fn draw(&mut self, ui: &mut egui::Ui, shared: &Shared, id: &str) {
         let Ok(dir) = models::folder(&shared.file, id) else {
             return;
         };
-        let mut reload = false;
-        let mut save = false;
         ui.horizontal(|ui| {
-            save = ui.button("Apply").clicked();
-            reload = ui
-                .button("Reload")
-                .on_hover_text("Discard unsaved changes")
-                .clicked();
             if ui.button("Open folder").clicked() {
                 mac::open(&dir.to_string_lossy());
             }
@@ -398,46 +238,59 @@ impl Editor {
                 }
             }
         });
-        if reload || self.modified.as_ref().is_none_or(|(d, _)| *d != dir) {
-            let modified = models::bundled_dir()
-                .is_some_and(|b| models::differs_from_shipped(&b, &shared.file, id));
-            self.modified = Some((dir.clone(), modified));
-            self.confirm_reset = false;
+        // Looking at the files costs time, so not on every frame.
+        let due = self
+            .checked
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
+            || self.seen.as_ref().is_none_or(|(d, _)| *d != dir);
+        if due {
+            self.checked = Some(Instant::now());
+            let now = (dir.clone(), loader::stamp(&dir));
+            if self.seen.as_ref() != Some(&now) {
+                self.seen = Some(now);
+                self.reload(shared, id, dir);
+            }
         }
-        if reload || self.draft.as_ref().is_none_or(|d| d.dir != dir) {
-            self.notice.clear();
-            self.draft = match Draft::load(dir) {
-                Ok(d) => Some(d),
-                Err(e) => {
-                    self.notice = e.to_string();
-                    None
-                }
-            };
-        }
-        if let Some(d) = self.draft.as_mut() {
-            if save {
-                self.notice = match d.apply() {
-                    Ok(()) => {
-                        self.modified = None;
-                        "Saved to character folder".into()
-                    }
-                    Err(e) => e.to_string(),
-                };
-            }
-            if !self.notice.is_empty() {
-                ui.label(&self.notice);
-            }
-            ui.strong(&d.m.name);
-            if let Err(e) = d.controls(ui) {
-                ui.colored_label(Color32::LIGHT_RED, e.to_string());
-            }
-        } else {
+        ui.ctx().request_repaint_after(Duration::from_millis(300));
+        if !self.notice.is_empty() {
             ui.label(&self.notice);
         }
+        if let Some(v) = self.view.as_mut() {
+            ui.strong(&v.m.name);
+            if let Err(e) = v.show(ui) {
+                ui.colored_label(Color32::LIGHT_RED, e.to_string());
+            }
+        }
         // Tucked away at the end: only for models that have an original to go back to.
-        if self.modified.as_ref().is_some_and(|(_, m)| *m) {
+        if self.modified.is_some() {
             ui.add_space(16.0);
             ui.collapsing("Advanced", |ui| self.reset_controls(ui, shared, id));
+        }
+    }
+
+    fn reload(&mut self, shared: &Shared, id: &str, dir: PathBuf) {
+        self.notice.clear();
+        self.confirm_reset = false;
+        self.modified = models::bundled_dir()
+            .is_some_and(|b| models::differs_from_shipped(&b, &shared.file, id))
+            .then(|| dir.clone());
+        // Stay on the same layer while the files are being worked on.
+        let previous = self.view.take().filter(|v| v.dir == dir);
+        match View::load(dir) {
+            Ok(mut v) => {
+                if let Some(old) = previous {
+                    v.shown = old.shown;
+                    let id = old.m.layers.get(old.selected).map(|l| &l.id);
+                    v.selected = v
+                        .m
+                        .layers
+                        .iter()
+                        .position(|l| Some(&l.id) == id)
+                        .unwrap_or(0);
+                }
+                self.view = Some(v);
+            }
+            Err(e) => self.notice = e.to_string(),
         }
     }
 
@@ -446,7 +299,7 @@ impl Editor {
             self.confirm_reset = ui.button("Reset to original…").clicked();
             return;
         }
-        ui.label("Discard your changes to this model? A backup is kept in the replaced/ folder.");
+        ui.label("Replace this model with the shipped original? A backup is kept in the replaced/ folder.");
         ui.horizontal(|ui| {
             if ui.button("Reset").clicked() {
                 let result = models::bundled_dir()
@@ -455,8 +308,7 @@ impl Editor {
                 match result {
                     Ok(()) => {
                         // Reload the panel from the restored files.
-                        self.draft = None;
-                        self.modified = None;
+                        self.seen = None;
                     }
                     Err(error) => self.notice = format!("{error:#}"),
                 }
@@ -473,34 +325,32 @@ impl Editor {
 mod tests {
     use super::*;
     #[test]
-    fn persist_layer_and_mask_and_protect_external_edits() {
-        let dir = std::env::temp_dir().join(format!("rig-editor-{}", std::process::id()));
+    fn viewing_never_writes_to_the_package() {
+        let dir = std::env::temp_dir().join(format!("rig-view-{}", std::process::id()));
         let file = dir.join("settings.json");
-        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character");
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("character");
         models::seed(&shipped, &file).unwrap();
-        let package = models::folder(&file, "hoodie").unwrap();
-        let mut draft = Draft::load(package.clone()).unwrap();
-        let mut old = Draft::load(package.clone()).unwrap();
-        draft.m.layers[0].pivot = [0.6, 0.2];
+        let package = models::folder(&file, "starlight-layered").unwrap();
+        let snapshot = || {
+            let mut files: Vec<_> = fs::read_dir(&package)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| (p.clone(), fs::read(p).unwrap()))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = snapshot();
+        let mut view = View::load(package.clone()).unwrap();
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                draft.tool = Tool::Weight;
-                draft.controls(ui).unwrap();
-                draft
-                    .canvas
-                    .as_mut()
-                    .unwrap()
-                    .paint(egui::vec2(0.5, 0.5), 0.05);
+        for i in 0..view.m.layers.len() {
+            view.selected = i;
+            view.textures = None;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| view.show(ui).unwrap());
             });
-        });
-        draft.apply().unwrap();
-        assert!(old.apply().is_err());
-        let d = Draft::load(package.clone()).unwrap();
-        assert_eq!(d.m.layers[0].pivot, [0.6, 0.2]);
-        let ([w, h], data) = image(&package, d.m.layers[0].mask.as_ref().unwrap()).unwrap();
-        assert_eq!(data[(w * h / 2 + w / 2) * 4], 0);
-        assert_eq!(data[0], 255);
+        }
+        assert!(before == snapshot());
         fs::remove_dir_all(dir).unwrap();
     }
 }

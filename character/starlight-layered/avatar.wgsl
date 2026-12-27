@@ -108,9 +108,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Shared posture: torso and breathing.
     let torso = band(dx,225.0,320.0)*band(y-776.0,155.0,348.0);
-    let chest = band(y-831.0,55.0,171.0)*band(dx,145.0,225.0);
-    p.y += torso*u.body.z + chest*(2.1*breath + 2.35*u.body.w);
+    let chest = band(y-865.0,55.0,165.0)*band(dx,145.0,225.0);
+    p.y += torso*u.body.z + chest*(2.1*breath + 3.1*u.body.w);
     p.x -= torso*(head*3.4+dx*0.006*breath);
+    // Sideways inertia: the chest trails the torso and settles with a soft swing.
+    p.x -= chest*u.hair.z*16.0;
 
     let hair = smoothstep(197.0,365.0,x)*smoothstep(200.0,590.0,y);
 
@@ -134,20 +136,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p.x -= hand*stretch*2.6*sin(y*0.024)*free;
     }
     if kind == 2 {
-        // Shoulders rise and sink on their own, the neck and waist stay put.
-        p.y += placement.signals.y*9.0*band(abs(dx)-125.0,45.0,120.0)*band(y-700.0,70.0,190.0);
+        // Shoulders rise and sink on their own, neck, harness and waist stay put.
+        p.y += placement.signals.y*9.0*band(abs(dx)-215.0,50.0,120.0)*band(y-700.0,70.0,190.0);
     }
     if kind == 3 {
         let arm = select(u.body.x,u.body.y,dx>0.0);
         let sleeve = band(x-(259.0+0.125*(y-700.0)),90.0,190.0)*smoothstep(790.0,962.0,y);
         p.x -= side*sleeve*(9.0*arm + 2.0*breath);
         p.y += sleeve*(11.0*arm + 2.0*breath)*band(y-1000.0,150.0,380.0);
+        // Dancing: the arms swing sideways with the body, fixed at the shoulder.
+        p.x -= u.hair.y*16.0*smoothstep(770.0,1050.0,y);
         // The loose hem trails the arm.
         let hem = smoothstep(930.0,1220.0,y);
         p.x -= hem*(select(s.x,s.y,dx>0.0) - s.z)*11.0;
         // Shrug: forearms come up and out, the shoulder joint stays.
         let raise = s.w*smoothstep(770.0,1000.0,y)*smoothstep(95.0,190.0,abs(dx));
         p.y += raise*34.0;
+        // The art stops around row 1248; its last rows are soft. Where a lifted sleeve would show that cut,
+        // the cloth continues: mirrored there, sheared to keep the folds running
+        // down and outward.
+        let over = p.y-1243.0;
+        if y<1249.0 && over>0.0 {
+            p.y = 1243.0-over;
+            p.x -= side*over*0.45;
+        }
         p.x -= side*raise*14.0;
     }
 
@@ -214,11 +226,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             return vec4<f32>(0.0);
         }
         var pivot = vec2<f32>(634.0,652.0);
-        var angle = 0.34*s.x;
+        var angle = 0.16*s.x;
         if x > 120.0 {
             pivot = vec2<f32>(select(387.0,869.0,dx>0.0),972.0);
             let arm = select(s.z,s.w,dx>0.0);
             // Hang from the moving sleeve, then swing.
+            p.x -= u.hair.y*16.0;
             p.x -= side*9.0*arm;
             p.y += 11.0*arm;
             // Ride up with the sleeves during a shrug.

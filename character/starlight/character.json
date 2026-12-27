@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "Starlight",
   "keyboard": true,
   "ambient": false,
@@ -23,6 +23,32 @@
       "action": "BurstTyping"
     }
   ],
+  "neck": [
+    634,
+    563
+  ],
+  "face": {
+    "eyes": {
+      "left": [
+        560,
+        378
+      ],
+      "right": [
+        708,
+        378
+      ],
+      "width": 44
+    },
+    "mouth": {
+      "at": [
+        634,
+        470
+      ],
+      "width": 26,
+      "curve": 6
+    },
+    "skin": "#ffe0d8"
+  },
   "layers": [
     {
       "id": "base",
@@ -105,10 +131,26 @@
     "armL",
     "armR",
     "shoulder",
-    "fabric shoulder - param.bodiceBounce * -3.2 max 3.2 min",
-    "running verticalL 10 nod * 3 breath * - -9 head * - - param.hairBounceY * -26 max 26 min 0 ?",
-    "running verticalR 10 nod * 3 breath * - 9 head * - - param.hairBounceY * -26 max 26 min 0 ?"
+    "fabric shoulder - ctl.bodiceBounce * -3.2 max 3.2 min",
+    "running verticalL 10 nod * 3 breath * - -9 head * - - ctl.hairBounceY * -26 max 26 min 0 ?",
+    "running verticalR 10 nod * 3 breath * - 9 head * - - ctl.hairBounceY * -26 max 26 min 0 ?"
   ],
   "description": "Star-themed idol with twin tails. Simple single-image model.",
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "controls": [
+    {
+      "id": "hairBounceY",
+      "label": "Hair bounce",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "bodiceBounce",
+      "label": "Bodice bounce",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    }
+  ]
 }

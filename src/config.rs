@@ -116,11 +116,6 @@ pub fn load() -> Result<(PathBuf, Value)> {
         .clone()
         .map(PathBuf::from)
         .unwrap_or_else(|| support().join("HoodTuber"));
-    if custom.is_none() {
-        // Must run before the new folder is created.
-        let bundled = crate::models::bundled_dir();
-        crate::migrate::run(&support().join("Hoodie Avatar"), &dir, bundled.as_deref())?;
-    }
     fs::create_dir_all(&dir)?;
     let file = dir.join("settings.json");
     let mut v = defaults();

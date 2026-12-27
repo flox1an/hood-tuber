@@ -23,9 +23,9 @@ pub fn activate(scene: &mut Scene, id: &str, shared: &Shared, bridge: &RenderBri
     shared.report(json!({"activeModel":id,"character":m.name,"renderError":""}));
 }
 
-fn stamp(dir: &Path) -> u64 {
+pub(super) fn stamp(dir: &Path) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut files = vec!["character.json".to_string(), "rig.json".to_string()];
+    let mut files = vec!["character.json".to_string()];
     if let Ok(m) = package::read(dir) {
         for l in m.layers {
             files.push(l.image);

@@ -17,6 +17,11 @@ pub struct Manifest {
     /// Square picture for the model picker, relative to the character folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Art coordinates of the neck: the head pivot and symmetry axis of shaders.
+    pub neck: [f32; 2],
+    /// Where the face is. Without it there is no face animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Face>,
     pub layers: Vec<Layer>,
     #[serde(default)]
     pub keyboard: bool,
@@ -39,6 +44,56 @@ pub struct Manifest {
     pub outputs: Vec<String>,
     #[serde(default)]
     pub pulses: Vec<Pulse>,
+}
+/// Face landmarks in art coordinates (0..1254).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Face {
+    pub eyes: Eyes,
+    pub mouth: Mouth,
+    /// Color of the closing eyelid, `#rrggbb`.
+    pub skin: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Eyes {
+    pub left: [f32; 2],
+    pub right: [f32; 2],
+    pub width: f32,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mouth {
+    pub at: [f32; 2],
+    pub width: f32,
+    /// Smile depth of the lip line.
+    pub curve: f32,
+}
+impl Face {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            [self.eyes.left, self.eyes.right, self.mouth.at]
+                .into_iter()
+                .all(on_art),
+            "Invalid face landmark"
+        );
+        ensure!(
+            (5. ..=250.).contains(&self.eyes.width)
+                && (5. ..=250.).contains(&self.mouth.width)
+                && (-60. ..=60.).contains(&self.mouth.curve),
+            "Invalid face size"
+        );
+        ensure!(
+            self.skin.len() == 7
+                && self.skin.starts_with('#')
+                && self.skin[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid skin color"
+        );
+        Ok(())
+    }
+}
+fn on_art(p: [f32; 2]) -> bool {
+    p.iter().all(|x| (0. ..=1254.).contains(x))
 }
 fn expressions() -> Vec<Expression> {
     Expression::ALL.to_vec()
@@ -212,9 +267,13 @@ impl Manifest {
             "Invalid controls"
         );
         ensure!(
-            self.version == 1 && !self.name.trim().is_empty(),
+            self.version == 2 && !self.name.trim().is_empty(),
             "Unsupported version or missing name"
         );
+        ensure!(on_art(self.neck), "Invalid neck");
+        if let Some(face) = &self.face {
+            face.check()?;
+        }
         ensure!(
             (1..=24).contains(&self.layers.len())
                 && self.nodes.len() <= 128

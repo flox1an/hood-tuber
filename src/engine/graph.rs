@@ -1,7 +1,6 @@
 // Compile package expressions to indexed operations once, outside the frame loop.
 use super::{animation::Pose, package::Manifest, renderer::AvatarUniforms, spring::Spring};
 use anyhow::{bail, ensure, Result};
-use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -120,7 +119,7 @@ const BASE: [&str; 17] = [
     "wink", "autoArms", "running", "yaw", "brow", "form",
 ];
 impl Graph {
-    pub fn compile(m: &Manifest, rig: &Value) -> Result<Self> {
+    pub fn compile(m: &Manifest) -> Result<Self> {
         let mut ids = HashMap::new();
         let mut values = vec![];
         fn add(
@@ -143,16 +142,6 @@ impl Graph {
         }
         for k in BASE {
             add(&mut ids, &mut values, k, 0.)?;
-        }
-        if let Some(params) = rig["physics"].as_object() {
-            for (k, v) in params {
-                add(
-                    &mut ids,
-                    &mut values,
-                    &format!("param.{k}"),
-                    v.as_f64().unwrap_or(1.).clamp(0., 2.) as f32,
-                )?;
-            }
         }
         for c in &m.controls {
             add(&mut ids, &mut values, &format!("ctl.{}", c.id), c.default)?;
@@ -374,23 +363,16 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        engine::{package, renderer::RigParams},
-        models,
-    };
+    use crate::engine::{package, renderer::RigParams};
     fn setup(name: &str) -> (Manifest, Graph, AvatarUniforms) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("character")
             .join(name);
         let mut m = package::read(&dir).unwrap();
         m.name = "Copy".into();
-        let r = models::read(&dir).unwrap();
-        let g = Graph::compile(&m, &r).unwrap();
-        (
-            m,
-            g,
-            AvatarUniforms::from_state(Pose::default(), &RigParams::from_value(&r), &[0.; 19]),
-        )
+        let g = Graph::compile(&m).unwrap();
+        let u = AvatarUniforms::from_state(Pose::default(), &RigParams::new(&m), &[0.; 19]);
+        (m, g, u)
     }
     #[test]
     fn spring_lag_and_settling() {
@@ -429,8 +411,7 @@ mod tests {
         m.actions[3].toggle = false;
         m.actions[3].alternate = true;
         m.actions[3].duration = 3.2;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character/panda");
-        let mut g = Graph::compile(&m, &models::read(&dir).unwrap()).unwrap();
+        let mut g = Graph::compile(&m).unwrap();
         let signal = g.index("dance").unwrap();
         for side in [1, 0] {
             g.trigger(&m, 3);
@@ -452,8 +433,7 @@ mod tests {
         let (mut m, _, mut u) = setup("panda");
         m.actions[3].duration = 0.;
         m.check().unwrap();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character/panda");
-        let mut g = Graph::compile(&m, &models::read(&dir).unwrap()).unwrap();
+        let mut g = Graph::compile(&m).unwrap();
         let dance = g.index("dance").unwrap();
         let mut run = |g: &mut Graph, frames| {
             for _ in 0..frames {
@@ -473,7 +453,7 @@ mod tests {
         let (mut m, _, _) = setup("hoodie");
         for expr in ["unknown", "sin", "2 +", "1 2", "NaN", ""] {
             m.outputs = vec![expr.to_owned()];
-            assert!(Graph::compile(&m, &Value::Null).is_err());
+            assert!(Graph::compile(&m).is_err());
         }
         m.layers[0].parent = Some(m.layers[0].id.clone());
         assert!(m.check().is_err());

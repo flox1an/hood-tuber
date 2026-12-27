@@ -176,10 +176,11 @@ impl HoodTuberApp {
             let mut loaded = None;
             let mut failure = "No characters found.".to_owned();
             for id in ids {
-                let (dir, rig) = load_model_bundle(&shared, &id);
+                let dir = model_dir(&shared, &id);
                 match AvatarGpuResources::new(&wgpu_state.device, &wgpu_state.queue, &dir) {
                     Ok(res) => {
-                        loaded = Some((res, id, RigParams::from_value(&rig)));
+                        let rig = res.scene.rig;
+                        loaded = Some((res, id, rig));
                         break;
                     }
                     Err(error) if id == initial_model => failure = format!("{error:#}"),
@@ -1524,11 +1525,11 @@ fn spawn_render_thread(
                 }
 
                 if bridge.reload_model.swap(false, Ordering::Relaxed) {
-                    let (dir, rig_val) = load_model_bundle(&shared, &loaded_model);
+                    let dir = model_dir(&shared, &loaded_model);
                     // A broken package keeps the current scene on screen.
                     match res.reload_model(&device, &queue, &dir) {
                         Ok(()) => {
-                            rig = RigParams::from_value(&rig_val);
+                            rig = res.scene.rig;
                             loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
                         }
                         Err(e) => {
@@ -1633,11 +1634,9 @@ fn light_time_constant(cfg: &Value) -> f32 {
     cfg["lightSmooth"].as_f64().unwrap_or(35.0) as f32 / 100.0
 }
 
-fn load_model_bundle(shared: &Shared, model: &str) -> (std::path::PathBuf, Value) {
-    let dir = models::folder(&shared.file, model)
-        .unwrap_or_else(|_| crate::config::models_dir(&shared.file));
-    let rig = models::read(&dir).unwrap_or_else(|_| models::preset());
-    (dir, rig)
+fn model_dir(shared: &Shared, model: &str) -> std::path::PathBuf {
+    models::folder(&shared.file, model)
+        .unwrap_or_else(|_| crate::config::models_dir(&shared.file))
 }
 
 fn controls_file(shared: &Shared) -> std::path::PathBuf {

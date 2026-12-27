@@ -89,7 +89,7 @@ The program knows no character by name. Each folder with a `character.json` is o
 - To add your own, put a folder (or just a PNG) into the library, or a folder into `character/` to ship it.
 - `name`, `description` and `icon` (a square PNG) in `character.json` fill the card in the picker.
 
-Data from the former name "Hoodie Avatar" is copied over on the first start. The old folder is left untouched. OBS needs the Syphon source pointed at **HoodTuber** once.
+OBS needs the Syphon source pointed at **HoodTuber**.
 
 Select a character in **Live**. Switching updates the preview and Syphon output together. The selection persists.
 
@@ -98,9 +98,9 @@ Select a character in **Live**. Switching updates the preview and Syphon output 
 - **Panda** keeps both feet planted. The forepaws drift slowly with breathing, independent of keyboard activity and typing simulations. **Live → Dance** is a switch: the seated panda rocks and bounces, moves its head, pumps its paws and smiles until you untick it. **Wink** closes one eye. **Nod yes**, **Look at camera**, microphone speech and **Laugh** drive the head, eyes and muzzle. In Studio, the Paws slider controls the left paw below zero and the right paw above zero.
 - **Lighting** pauses OBS background sampling for Starlight and Panda. Switching back restores the configured source. The microphone and motion controls remain shared.
 
-### Rig editor and offline previews
+### Rig view and offline previews
 
-Open **Studio → Rig** to add PNG layers, set pivots and parents, paint motion or visibility masks and tune springs. **Apply** saves to the package in your library, in `~/Library/Application Support/HoodTuber/models/`. Changes to the active folder reload automatically. A rejected shader leaves the previous scene running. New PNG imports start with the portrait template.
+**Studio → Rig** is a read-only view of the selected character: layers, pivots, masks, motion bindings, face landmarks, springs and actions. Characters are edited in their files (see `RIGGING.md`), in `~/Library/Application Support/HoodTuber/models/` or in `character/`. Changes to the active folder reload automatically. A rejected shader leaves the previous scene running. New PNG imports start with the portrait template.
 
 See [RIGGING.md](RIGGING.md) for the package format and reproducible agent workflow.
 
@@ -111,11 +111,11 @@ See [RIGGING.md](RIGGING.md) for the package format and reproducible agent workf
 
 ### Panda motion controls
 
-In the installed `models/panda/rig.json`, `physics.earBounce` controls the ear response (0–2) and `physics.pawLift` controls forepaw travel (0–1.5). Both default to 1. The gesture and dynamics live in `character/panda/character.json`. Eye patches, paw contours and mouth geometry live in `character/panda/avatar.wgsl`.
+**Model settings** has sliders for **Ear bounce** (0–2) and **Paw lift** (0–1.5). Both default to 1. The gesture and dynamics live in `character/panda/character.json`. Eye patches, paw contours and mouth geometry live in `character/panda/avatar.wgsl`.
 
 ### Starlight motion controls
 
-In the character's installed `rig.json`, `physics.hairBounceY` and `physics.bodiceBounce` are multipliers from 0 to 2 with a default of 1. Zero removes the added spring response while the base pose still follows the head and breathing cycle.
+**Model settings** has sliders for **Hair bounce** and **Bodice bounce** (0–2, default 1). Zero removes the added spring response while the base pose still follows the head and breathing cycle.
 
 The shared animation engine generates a normalized mouth opening from OBS audio levels or the Live expression. Starlight blends in a second, wider mouth between 0.65 and 0.96. Use **Live → Laugh** to test without audio. This is a volume response, with no automatic laugh detection.
 
@@ -140,7 +140,6 @@ Run `cargo test --release -- --include-ignored` on a Metal-capable Mac to includ
 | `src/main.rs` | Entry point, CLI argument parsing, Tokio runtime, startup banner |
 | `src/config.rs` | Settings schema, validation, and atomic JSON persistence |
 | `src/models.rs` | Character library: seeding, scanning, PNG import |
-| `src/migrate.rs` | One-time copy of data from the former app name |
 | `src/cli.rs`, `src/ui/control.rs` | Commands for agents and scripts, local control socket |
 | `src/obs.rs` | OBS WebSocket v5 client, mic metering, scene tracking, frame sampling |
 | `src/lighting.rs` | OBS transform math and 6-patch linear-light color extraction |
@@ -148,7 +147,7 @@ Run `cargo test --release -- --include-ignored` on a Metal-capable Mac to includ
 | `src/ui/` | Native Live and Studio panels |
 | `src/engine/` | Animation controls, spring simulation and GPU renderer |
 | `src/shaders/` | Portrait template, sprite and layer wrapper |
-| `character/<id>/` | One character: artwork, `character.json`, `rig.json`, shader, `icon.png` |
+| `character/<id>/` | One character: artwork, `character.json`, shader, `icon.png` |
 | `assets/icon.png` | App icon |
 | `scripts/package.sh` | Builds and ad-hoc signs `HoodTuber.app` |
 

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Manifest and rig used when a plain PNG is imported.
+/// Manifest used when a plain PNG is imported.
 const PORTRAIT: &str = include_str!("shaders/portrait.json");
 const PORTRAIT_SHADER: &str = include_str!("shaders/portrait.wgsl");
 
@@ -31,42 +31,6 @@ pub fn capabilities(file: &Path, cfg: &Value) -> u8 {
     folder(file, cfg["model"].as_str().unwrap_or(""))
         .and_then(|d| package::read(&d))
         .map_or(0, |m| m.capabilities())
-}
-pub fn preset() -> Value {
-    json!({"left":[490,462],"right":[764,462],"mouth":[627,620],"neck":[627,740],"eyeWidth":70,"mouthWidth":60,"curve":0,"skin":"#ffd0ad","face":false})
-}
-pub fn validate(v: &Value) -> Result<()> {
-    for k in ["left", "right", "mouth", "neck"] {
-        ensure!(
-            v[k].as_array().is_some_and(|p| p.len() == 2
-                && p.iter()
-                    .all(|n| n.as_f64().is_some_and(|x| (0.0..=1254.).contains(&x)))),
-            "Invalid landmark"
-        );
-    }
-    for (k, min, max) in [
-        ("eyeWidth", 5., 250.),
-        ("mouthWidth", 5., 250.),
-        ("curve", -60., 60.),
-    ] {
-        ensure!(
-            v[k].as_f64().is_some_and(|x| (min..=max).contains(&x)),
-            "Invalid size"
-        );
-    }
-    ensure!(
-        v["face"].is_boolean()
-            && v["skin"].as_str().is_some_and(|s| s.len() == 7
-                && s.starts_with('#')
-                && s[1..].bytes().all(|b| b.is_ascii_hexdigit())),
-        "Invalid profile"
-    );
-    Ok(())
-}
-pub fn read(dir: &Path) -> Result<Value> {
-    let v = serde_json::from_slice(&fs::read(dir.join("rig.json"))?)?;
-    validate(&v)?;
-    Ok(v)
 }
 pub fn check_png(bytes: &[u8]) -> Result<()> {
     ensure!(
@@ -316,9 +280,6 @@ pub fn import(file: &Path, filename: &str, bytes: &[u8]) -> Result<String> {
 
 /// Adds the files a folder holding only an avatar.png still needs.
 fn complete(dir: &Path, id: &str) -> Result<()> {
-    if !dir.join("rig.json").exists() {
-        store(&dir.join("rig.json"), &preset())?
-    }
     if !dir.join("character.json").exists() {
         if !dir.join("avatar.wgsl").exists() {
             fs::write(dir.join("avatar.wgsl"), PORTRAIT_SHADER)?
@@ -394,12 +355,15 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("character")
     }
     #[test]
-    fn profiles() {
-        validate(&preset()).unwrap();
-        let mut r = preset();
-        r["neck"] = json!([-1, 90]);
-        assert!(validate(&r).is_err());
-        assert!(folder(Path::new("settings.json"), "../a").is_err());
+    fn face_is_optional_and_checked() {
+        let mut m = package::read(&shipped().join("hoodie")).unwrap();
+        m.neck = [-1., 90.];
+        assert!(m.check().is_err());
+        m.neck = [627., 740.];
+        m.face.as_mut().unwrap().skin = "red".into();
+        assert!(m.check().is_err());
+        m.face = None;
+        m.check().unwrap();
     }
     #[test]
     fn every_shipped_character_loads() {
@@ -408,7 +372,6 @@ mod tests {
         for id in ids {
             let dir = shipped().join(&id);
             let m = package::read(&dir).unwrap();
-            read(&dir).unwrap();
             let icon = m.icon.unwrap_or_else(|| panic!("{id} has no icon"));
             check_png(&fs::read(dir.join(icon)).unwrap()).unwrap();
         }
@@ -427,7 +390,7 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         seed(&source, &file).unwrap();
         // An edited character is kept, a deleted one stays away, an untouched one is updated.
-        fs::write(folder(&file, "a").unwrap().join("rig.json"), "edited").unwrap();
+        fs::write(folder(&file, "a").unwrap().join("notes.txt"), "edited").unwrap();
         fs::write(source.join("a/avatar.png"), [2]).unwrap();
         fs::write(source.join("b/avatar.png"), [2]).unwrap();
         seed(&source, &file).unwrap();

@@ -111,7 +111,7 @@ hoodtuber install character/my-character       # validates the copy, then instal
 hoodtuber install character/my-character --replace
 ```
 
-`install` never deletes: a replaced model goes to `replaced/` beside the library. Before `--replace`, compare the installed folder: the user may have edited `rig.json` or masks in **Studio → Rig**. You may also edit an installed folder directly; the app reloads changed files about every 300 ms and keeps the last valid scene if a file is broken.
+`install` never deletes: a replaced model goes to `replaced/` beside the library. Before `--replace`, compare the installed folder in case it was edited there directly. The app reloads changed files about every 300 ms and keeps the last valid scene if a file is broken.
 
 ### Working with the running app
 
@@ -132,7 +132,7 @@ Getting this wrong costs the most time. There are three spaces.
 
 | Space | Range | Used by |
 |---|---|---|
-| Art | pixels of the 1254 × 1254 source square | `rig.json` landmarks, cut scripts, shader math `p` |
+| Art | pixels of the 1254 × 1254 source square | `neck` and `face` in `character.json`, cut scripts, shader math `p` |
 | Output UV | 0–1 from the top left of the rendered square | `pivot`, `offset`, `shift`, `bounds` |
 | Render pixels | 1120 × 1120 | rendered PNGs, `bounds` in reports |
 
@@ -157,8 +157,7 @@ A model is one folder.
 
 | File | Required | Purpose |
 |---|---|---|
-| `character.json` | yes | layers, actions, sliders, signal graph, shader outputs |
-| `rig.json` | yes | face landmarks, skin color, physics multipliers |
+| `character.json` | yes | the whole character: neck, face, layers, actions, sliders, signal graph, shader outputs |
 | `avatar.png` | yes | full character: the only image of a simple model, the rim source of a layered one |
 | other PNG | layered | one square, aligned image per layer; optional masks |
 | `*.wgsl` | optional | package shader; `sprite` is built in |
@@ -170,12 +169,18 @@ Unknown JSON fields are rejected everywhere, so typos fail loudly.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "name": "My Character",
   "description": "One sentence shown in the model picker.",
   "icon": "icon.png",
   "keyboard": false,
   "ambient": true,
+  "neck": [634, 563],
+  "face": {
+    "eyes": {"left": [560, 378], "right": [708, 378], "width": 44},
+    "mouth": {"at": [634, 470], "width": 26, "curve": 6},
+    "skin": "#ffe0d8"
+  },
   "armLabel": "Arms",
   "breathLabel": "Breathing",
   "expressions": ["Neutral","Happy","Wow"],
@@ -247,22 +252,14 @@ The value is the signal `ctl.hair`. Live shows the sliders under **Model setting
 
 For ear flicks and similar. Requires `interval > |variation| + lead` and `lead ≥ duration > 0`.
 
-### rig.json
+### neck and face
 
-```json
-{
-  "shader": "starlight",
-  "physics": { "hairBounceY": 1.0, "bodiceBounce": 1.0 },
-  "hoodie": false,
-  "face": true,
-  "left": [560, 378], "right": [708, 378],
-  "mouth": [634, 470], "neck": [634, 563],
-  "eyeWidth": 44, "mouthWidth": 26, "curve": 6,
-  "skin": "#ffe0d8"
-}
-```
+All points are art coordinates (0–1254). Measure with `tools/grid.py`.
 
-All points are art coordinates (0–1254). `left`/`right` are the eye centers, `eyeWidth` and `mouthWidth` 5–250, `curve` (-60–60) is the smile depth of the lip line, `skin` colors the closing eyelid. Measure with `tools/grid.py`. `physics` entries become `param.<name>` (clamped 0–2). `face:false` turns off the face animation of the generic shader.
+- `neck` (required) is the head pivot and the symmetry axis shaders use.
+- `face` (optional) switches on the face animation. `eyes.left`/`right` are the eye centers, `eyes.width` and `mouth.width` 5–250, `mouth.curve` (-60–60) is the smile depth of the lip line, `skin` colors the closing eyelid. Leave the block out for a model without face animation.
+
+Tuning the user should be able to change belongs in `controls` (above), not in constants.
 
 ---
 
@@ -287,7 +284,6 @@ All motion starts as named numbers.
 | `arms`, `left`, `right` | | typing posture and last two hand taps |
 | `autoArms`, `running` | 0/1 | flags |
 | `ctl.<id>` | | your sliders |
-| `param.<key>` | 0..2 | `rig.physics` |
 | `<signal>` `.left` `.right` | 0..1 | your actions and pulses |
 
 Sliders "Head turn" (yaw) and "Eyebrows" only appear when the package reads `yaw` or `brow`.
@@ -313,7 +309,7 @@ Sliders "Head turn" (yaw) and "Eyebrows" only appear when the package reads `yaw
 | Idle sway | `time 0.23 * sin 0.22 *` added to the posture node |
 | Calm down while looking at camera | multiply idle terms with `1 contact 0.85 * -` |
 | Hair lag (follow-through) | chain `root → wave1 → wave2 → wave3` (lower hz toward the tip), then `lag = wave root -` with hz 8 |
-| Left and right independent | give them different `hz`; never drive hair with free-running sines |
+| Left and right independent | give them different `hz`; no large free-running sines; only a small breeze that grows with motion (`flow` in Starlight Layered), different per strand |
 | Stretching curls | drive from velocities: `pitch.v`, `tilt.v`, `turn.v` |
 | Gesture | action signal → spring (hz 2–4) → deformer or shader signal |
 | Repeated nod | `yes time 12.5 * sin 0 max *` |
@@ -358,7 +354,7 @@ return sample_art(p);
 
 Warp with soft weights (`band`, `smoothstep`) so attached ends stay still. Parts that touch must receive the same posture warp or a gap opens.
 
-Procedural face features (in the skull part): eyelids close over a separately sampled iris that moves with `eyes`; the mouth draws lips, inner mouth, teeth and tongue from `rig.mouth`, `mouthWidth`, `curve`, `mouth` and `form`. They need a skull layer with a **closed, neutral mouth and open eyes**.
+Procedural face features (in the skull part): eyelids close over a separately sampled iris that moves with `eyes`; the mouth draws lips, inner mouth, teeth and tongue from `face.mouth`, `mouth` and `form`. They need a skull layer with a **closed, neutral mouth and open eyes**.
 
 ---
 
@@ -366,7 +362,7 @@ Procedural face features (in the skull part): eyelids close over a separately sa
 
 1. **Prepare the art.** Square PNG with transparency, ideally 1254 × 1254, static, ≤4096 px and ≤12 MiB. Front view, closed mouth, open eyes, the whole upper body with some air at the edges. Remove the background (check hair edges over dark and light).
 2. **Fastest path:** `hoodtuber new cutout.png "Name"` (the user can also use **Upload PNG…**). This creates a package with the generic portrait shader (head tilt and nod, gaze, blink, mouth, breathing, light rim, typing).
-3. **Calibrate** the landmarks in `rig.json`: `left`, `right`, `mouth`, `neck`, `eyeWidth`, `mouthWidth`, `curve`, `skin`. Measure with
+3. **Add `face`** to `character.json` (an import has none, so face animation is off) and adjust `neck`. Measure with
    `python3 tools/grid.py avatar.png grid.png 300 250 950 800 2`
 4. **Render** `examples/poses.json` and look at eyelids, mouth position, neck transition.
 5. **Optional polish:** copy the folder into `character/<name>/`, add nodes, actions and controls, or edit the shader (`character/panda/avatar.wgsl` shows character-specific warps such as ears).
@@ -375,7 +371,7 @@ Without code, a single image can also be a one-layer package:
 
 ```json
 {
-  "version": 1, "name": "Practice",
+  "version": 2, "name": "Practice", "neck": [627, 740],
   "nodes": [{"id":"sway","input":"head","hz":1.8,"damping":0.65}],
   "layers": [{"id":"base","image":"avatar.png","pivot":[0.5,0.65],
               "deformers":[{"input":"sway","degrees":5}]}]
@@ -484,7 +480,7 @@ Check every layer **alone** on a flat background: no foreign pixels (lashes in t
 
 ### 8.4 Assemble and rig
 
-1. `rig.json`: measure landmarks on the skull layer.
+1. `neck` and `face`: measure on the skull layer.
 2. `character.json`: layers with `parent`, `z`, `params`, pivots converted to output UV (section 3). Write `"bounds"` last via the cut script.
 3. Start **static**. Render neutral and compare with the reference.
 4. Add motion one group at a time and render extremes after each: head (tilt, nod, turn) → body and breathing → face (blink, gaze, mouth, brows) → hair and hanging parts → arms → actions → sliders.
@@ -510,18 +506,18 @@ Check every layer **alone** on a flat background: no foreign pixels (lashes in t
 | a part to follow another | `parent` |
 | something in front of / behind | `z` |
 | bending, squash, curl stretch, sleeve hem | package shader with soft weights |
-| motion strength painted per pixel | `mask` (Studio → Rig → Motion mask) |
+| motion strength painted per pixel | `mask` (grayscale PNG; view it in Studio → Rig) |
 | hide a region | `clip` |
 | delayed, swinging motion | spring `nodes`, chained for waves |
 | a button | `actions` with `signal` |
 | random twitches | `pulses` |
 | a setting for the user | `controls` |
-| blink, gaze, mouth, lip shape | procedural face in the skull shader + `rig.json` |
+| blink, gaze, mouth, lip shape | procedural face in the skull shader + `face` |
 | scene lighting on the character | `ambient: true`, `rim` set to the outline of the assembled figure (`silhouette.png` from the cut script), `ambient_light()` from `starlight-layered/avatar.wgsl`. It is a backlight on the edges and needs no painted highlights |
 | typing reaction | `keyboard: true`, `left`/`right` signals |
 | a new input or operator | requires a Rust change in `src/engine/` |
 
-**Studio → Rig** edits the selected layer: click the pivot, set depth, parent, placement, opacity, add motion bindings, paint masks, **+ PNG** to add art. **Apply** writes and reloads; **Reload** discards. Masks save under new names.
+**Studio → Rig** is read-only: it shows each layer with its pivot and masks, plus bindings, face landmarks, springs and actions. All authoring happens in the files.
 
 No character-specific logic goes into Rust. If something cannot be expressed in the package, add a generic, documented capability.
 
@@ -542,16 +538,16 @@ Change, in this order:
 1. Reference image as `avatar.png`, preferably scaled so the eyes are near (560, 378)/(708, 378) and the chin near y 540. The closer the proportions, the fewer numbers change.
 2. New plates (8.2).
 3. `tools/cut_nova.py`: paths, the polygons `BODY SLEEVE_L SLEEVE_R HEAD FACE RIBBON COLLAR LOCK BROWS` (brow color too), the mirror axis 634, jewel boxes, the face cleanup zone, the hair split at x 634.
-4. `rig.json`.
+4. `neck` and `face`.
 5. `character.json`: `name`, every `pivot`, deformer `shift`s that compensate root displacement, `bounds` (rewritten by the script). Delete layers, nodes and actions the character does not have (no bows: remove the `bows` layer and `bowL`/`bowR`).
 6. `avatar.wgsl`. Its constants are tied to Starlight:
 
 | Kind | Constants to adapt |
 |---|---|
-| shared | framing 1400/627; torso band (225–320 wide, y 776); chest y 831 |
+| shared | framing 1400/627; torso band (225–320 wide, y 776); chest y 865 |
 | 1 tails | hair from y 230, length 900; lag 25 px; stretch 15 px |
-| 2 body | shoulder band ±125 at y 700; neck lean 480–610 |
-| 3 sleeves | arm axis `259+0.125*(y-700)`; shoulder fade 790–962; hem 930–1220; shrug 770–1000 |
+| 2 body | shoulder band ±215 at y 700; neck lean 480–610 |
+| 3 sleeves | arm axis `259+0.125*(y-700)`; shoulder fade 790–962; hem 930–1220; shrug 770–1000; dance swing fade 770–1050; art ends at row 1248, mirrored from 1243 with shear 0.45 while raised |
 | 4 skull | turn radius 170, chin fade 530–640; face box 106–201 around y 394; eye box in `e` space 76×48, lash zone 57×37 |
 | 5 locks | pendulum y 520–750 |
 | 6 bows | knots x 443/813, y 152; spread 30–230 |
@@ -560,7 +556,7 @@ Change, in this order:
 | 9 cap | turn radius 205 |
 | 11 brows | inner/outer fade 36–100 px from the axis; raise and frown amounts |
 
-`neck.x` is the symmetry axis in the shader and comes from `rig.json`; the constants above do not.
+`neck.x` is the symmetry axis in the shader and comes from `character.json`; the constants above do not.
 
 Delete branches for parts that no longer exist. A very different body (animal, chibi, side view) is better started from the panda cut script or from an empty layer list.
 

@@ -209,8 +209,8 @@ async fn switch_models() {
         "avatar.wgsl",
         include_bytes!("../../character/hoodie/avatar.wgsl"),
     );
-    write("rig.json", include_bytes!("../../character/hoodie/rig.json"));
-    let mut m = serde_json::json!({"version":1,"name":"Overlay","layers":[
+    let mut m = serde_json::json!({"version":2,"name":"Overlay","neck":[627,853],
+    "face":{"eyes":{"left":[498,646],"right":[759,646],"width":85},"mouth":{"at":[633,783],"width":67,"curve":17},"skin":"#ffd0ad"},"layers":[
       {"id":"base","shader":"avatar.wgsl","mask":"black.png","deformers":[{"input":"head","degrees":30}]},
       {"id":"prop","parent":"base","image":"avatar.png","scale":0.4,"clip":"black.png","z":3}
     ]});

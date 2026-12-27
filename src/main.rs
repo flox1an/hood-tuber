@@ -6,7 +6,6 @@ mod config;
 mod engine;
 mod lighting;
 mod mac;
-mod migrate;
 mod obs;
 mod output;
 mod ui;
@@ -148,7 +147,6 @@ fn main() -> Result<()> {
         eprintln!("HoodTuber is already running.");
         return Ok(());
     }
-    mac::migrate_autostart();
     if let Some(bundled) = models::bundled_dir() {
         if let Err(error) = models::seed(&bundled, &file) {
             eprintln!("Could not install the shipped characters: {error:#}");

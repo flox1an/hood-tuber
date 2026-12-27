@@ -63,7 +63,7 @@ src/
 ├── config.rs                Atomic JSON persistence & validation
 ├── engine/
 │   ├── animation.rs         Procedural motion + per-channel priority stack
-│   ├── character.rs         Model folders, PNG validation, rig.json presets
+│   ├── package.rs           character.json format and asset checks (library: ../models.rs)
 │   ├── lighting.rs          OBS transform math & 6-patch linear-light sampler
 │   └── renderer.rs          wgpu pipeline, rim-distance texture, 1120×1120 render target
 ├── shaders/
@@ -122,13 +122,13 @@ This allows combining states naturally (e.g., smiling and looking at the camera 
   - Future-ready for global hotkeys, MIDI, and Stream Deck
 - **Studio Mode** (used for setup & tweaking):
   - 5-step Setup Guide
-  - Character manager & rig editor
+  - Character manager & read-only rig view
   - OBS WebSocket connection & source tracking (adapted for Syphon/Spout2 sources)
   - Mic meter with visual open/close (`-4 dB` hysteresis) threshold marker
   - Ambient lighting & interactive crop editor
 
 ---
 
-## Compatibility During Migration
+## Data and Compatibility
 
-- Data of the former app name is copied once to `~/Library/Application Support/HoodTuber/` (`src/migrate.rs`). Characters are data folders, discovered at runtime; none is compiled into the program.
+- Characters are data folders described by one `character.json`, discovered at runtime; none is compiled into the program.

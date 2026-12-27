@@ -54,6 +54,10 @@ impl SyphonOutput {
         }
     }
 
+    pub fn init(&mut self, device: &wgpu::Device) -> Result<()> {
+        self.ensure_server(device)
+    }
+
     #[allow(dead_code)]
     pub fn is_active(&self) -> bool {
         self.active && !self.server.is_null()
@@ -64,7 +68,6 @@ impl SyphonOutput {
         &self.last_error
     }
 
-    #[allow(dead_code)]
     pub fn has_clients(&self) -> bool {
         if self.server.is_null() {
             return false;

@@ -169,8 +169,6 @@ pub struct AvatarGpuResources {
     pub hoodie_shader: bool,
     #[cfg(target_os = "macos")]
     pub syphon: SyphonOutput,
-    #[cfg(target_os = "macos")]
-    pub syphon_reported: bool,
 }
 
 impl AvatarGpuResources {
@@ -315,7 +313,9 @@ impl AvatarGpuResources {
             Self::build_bind_group(device, queue, &bind_group_layout, &uniform_buffer, &sampler, png_bytes)?;
 
         #[cfg(target_os = "macos")]
-        let syphon = SyphonOutput::new("Hoodie Avatar");
+        let mut syphon = SyphonOutput::new("Hoodie Avatar");
+        #[cfg(target_os = "macos")]
+        let _ = syphon.init(device);
 
         Ok(Self {
             offscreen_hoodie,
@@ -330,9 +330,18 @@ impl AvatarGpuResources {
             hoodie_shader: hoodie,
             #[cfg(target_os = "macos")]
             syphon,
-            #[cfg(target_os = "macos")]
-            syphon_reported: false,
         })
+    }
+
+    pub fn has_syphon_clients(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.syphon.has_clients()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     /// Renders the avatar ONCE to the transparent 1120x1120 offscreen texture and publishes it via Syphon.

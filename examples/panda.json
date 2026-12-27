@@ -1,0 +1,9 @@
+{
+  "fps": 60,
+  "steps": [
+    { "pose": {}, "frames": 60 },
+    { "pose": {}, "action": "raise", "frames": 192, "every": 48 },
+    { "pose": { "head": -0.75, "blink": 1 }, "frames": 12 },
+    { "expression": "Laugh", "voice": 0.9, "frames": 30 }
+  ]
+}

@@ -1,4 +1,9 @@
 mod crop;
+mod editor;
+#[cfg(target_os = "macos")]
+mod hotkeys;
+mod loader;
+mod thumbnails;
 mod theme;
 mod widgets;
 mod wizard;
@@ -6,10 +11,12 @@ mod wizard;
 use crate::{
     engine::{
         animation::{AnimSettings, AnimationEngine, Expression, LiveAction},
+        package::Manifest,
         renderer::{AvatarGpuResources, AvatarUniforms, RigParams},
     },
     mac, models,
     ui::widgets::{BadgeTone, ButtonVariant},
+    voice::Voice,
     Action, Shared,
 };
 use eframe::{
@@ -21,7 +28,7 @@ use std::{
     fs,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -42,12 +49,23 @@ enum StudioTab {
     Mic,
     Light,
     Motion,
+    Rig,
     App,
 }
 
 enum RenderMsg {
     SetExpression(Expression),
-    Trigger(LiveAction),
+    /// Index into the active package's actions.
+    Action(usize),
+}
+
+/// What the render thread is doing, mirrored for the buttons: hotkeys change it
+/// without going through the UI.
+#[derive(Clone, Copy)]
+struct LiveState {
+    expression: Expression,
+    looking: bool,
+    burst: bool,
 }
 
 struct RenderBridge {
@@ -56,6 +74,14 @@ struct RenderBridge {
     render_fps_x10: AtomicU32,
     target_fps: AtomicU32,
     shutdown: AtomicBool,
+    reload_model: AtomicBool,
+    /// Manifest of the package on screen; the UI builds its controls from it.
+    active: Mutex<Option<(String, Arc<Manifest>)>>,
+    live: Mutex<LiveState>,
+    /// Saved slider values, `{model: {control: value}}`.
+    controls: Mutex<Value>,
+    controls_changed: AtomicBool,
+    voice: Arc<Voice>,
 }
 
 impl Default for RenderBridge {
@@ -66,19 +92,27 @@ impl Default for RenderBridge {
             render_fps_x10: AtomicU32::new(600),
             target_fps: AtomicU32::new(60),
             shutdown: AtomicBool::new(false),
+            reload_model: AtomicBool::new(false),
+            active: Mutex::new(None),
+            live: Mutex::new(LiveState {
+                expression: Expression::Neutral,
+                looking: false,
+                burst: false,
+            }),
+            controls: Mutex::new(json!({})),
+            controls_changed: AtomicBool::new(false),
+            voice: Default::default(),
         }
     }
 }
 
-pub struct HoodieApp {
+pub struct HoodTuberApp {
     shared: Shared,
     bridge: Arc<RenderBridge>,
     tx_render: mpsc::Sender<RenderMsg>,
     mode: AppMode,
     tab: StudioTab,
-    active_expression: Expression,
-    look_at_camera_on: bool,
-    burst_typing_on: bool,
+    hotkey_notice: String,
     preview_when_unfocused: bool,
     obs_password: String,
     obs_port_text: String,
@@ -88,23 +122,22 @@ pub struct HoodieApp {
     cached_geo_scene: String,
     cached_db: f32,
     model_notice: String,
+    editor: editor::Editor,
     rx_events: tokio::sync::broadcast::Receiver<(&'static str, Value)>,
     preview_tex: Option<egui::TextureId>,
+    thumbnails: thumbnails::Thumbnails,
     pub show_wizard: bool,
     pub wizard_step: u8,
     pub show_crop_editor: bool,
     pub crop_show_zones: bool,
-    pub last_crop_req: Instant,
 }
 
-impl HoodieApp {
+impl HoodTuberApp {
     pub fn new(cc: &eframe::CreationContext<'_>, shared: Shared) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         let cfg = shared.get();
         let status = shared.status.lock().unwrap().clone();
-        let initial_model = cfg["model"].as_str().unwrap_or("default").to_owned();
-        let (model_dir, rig_val) = load_model_bundle(&shared, &initial_model);
-        let initial_rig = RigParams::from_value(&rig_val);
+        let initial_model = cfg["model"].as_str().unwrap_or("").to_owned();
         let initial_anim = AnimSettings::from_value(&cfg);
 
         let bridge = Arc::new(RenderBridge::default());
@@ -113,12 +146,39 @@ impl HoodieApp {
             .target_fps
             .store(if initial_fps == 30 { 30 } else { 60 }, Ordering::Relaxed);
         let (tx_render, rx_render) = mpsc::channel::<RenderMsg>();
+        #[cfg(target_os = "macos")]
+        let hotkey_notice = match hotkeys::register(tx_render.clone()) {
+            0 => String::new(),
+            n => format!("{n} hotkeys are taken by another app."),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let hotkey_notice = String::new();
+        *bridge.controls.lock().unwrap() = load_controls(&shared);
+        crate::voice::spawn(shared.clone(), bridge.voice.clone());
         let mut preview_tex = None;
 
         if let Some(wgpu_state) = &cc.wgpu_render_state {
-            if let Ok(res) =
-                AvatarGpuResources::new(&wgpu_state.device, &wgpu_state.queue, &model_dir)
-            {
+            // A broken character must not take rendering down: fall back to any other one.
+            let others = status["models"].as_array().cloned().unwrap_or_default();
+            let ids = std::iter::once(initial_model.clone())
+                .chain(others.iter().filter_map(|m| m["id"].as_str().map(str::to_owned)));
+            let mut loaded = None;
+            let mut failure = "No characters found.".to_owned();
+            for id in ids {
+                let (dir, rig) = load_model_bundle(&shared, &id);
+                match AvatarGpuResources::new(&wgpu_state.device, &wgpu_state.queue, &dir) {
+                    Ok(res) => {
+                        loaded = Some((res, id, RigParams::from_value(&rig)));
+                        break;
+                    }
+                    Err(error) if id == initial_model => failure = format!("{error:#}"),
+                    Err(_) => {}
+                }
+            }
+            if loaded.as_ref().is_none_or(|(_, id, _)| *id != initial_model) {
+                shared.report(json!({"renderError": failure}));
+            }
+            if let Some((res, initial_model, initial_rig)) = loaded {
                 #[cfg(target_os = "macos")]
                 {
                     let uuid = res.syphon_uuid().to_owned();
@@ -173,9 +233,7 @@ impl HoodieApp {
                 AppMode::Live
             },
             tab: StudioTab::Obs,
-            active_expression: Expression::Neutral,
-            look_at_camera_on: false,
-            burst_typing_on: false,
+            hotkey_notice,
             preview_when_unfocused: false,
             obs_password: String::new(),
             obs_port_text,
@@ -185,13 +243,14 @@ impl HoodieApp {
             cached_geo_scene,
             cached_db,
             model_notice: String::new(),
+            editor: Default::default(),
             rx_events,
             preview_tex,
+            thumbnails: Default::default(),
             show_wizard,
             wizard_step: 1,
             show_crop_editor: false,
             crop_show_zones: true,
-            last_crop_req: Instant::now(),
         }
     }
 
@@ -256,7 +315,7 @@ impl HoodieApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Hoodie Avatar")
+                RichText::new("HoodTuber")
                     .size(16.0)
                     .strong()
                     .color(theme::TEXT_PRIMARY),
@@ -278,6 +337,12 @@ impl HoodieApp {
                     self.mode = AppMode::Studio;
                     self.show_wizard = true;
                     self.wizard_step = 1;
+                }
+                if widgets::action_button(ui, "Reload model", ButtonVariant::Secondary).clicked() {
+                    self.bridge.reload_model.store(true, Ordering::Relaxed);
+                    if let Ok(list) = models::scan(&self.shared.file) {
+                        self.shared.report(json!({"models": list}));
+                    }
                 }
                 widgets::badge(ui, BadgeTone::Neutral, &format!("{fps:.0} FPS"), false);
                 widgets::badge(
@@ -338,6 +403,146 @@ impl HoodieApp {
         }
     }
 
+    fn model_picker(&mut self, ui: &mut egui::Ui, current: &str, status: &Value) {
+        let models: Vec<Value> = status["models"].as_array().cloned().unwrap_or_default();
+        self.thumbnails.refresh(ui.ctx(), &self.shared.file, &models);
+        if models.is_empty() {
+            ui.label("No characters found.");
+        }
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            for m in &models {
+                let Some(id) = m["id"].as_str() else { continue };
+                let name = m["name"].as_str().unwrap_or(id);
+                let card = self.thumbnails.card(ui, id, name, current == id);
+                let description = m["description"].as_str().unwrap_or("");
+                let card = if description.is_empty() {
+                    card
+                } else {
+                    card.on_hover_text(description)
+                };
+                if card.clicked() {
+                    picked = Some(id.to_owned());
+                }
+            }
+        });
+        if let Some(id) = picked {
+            self.patch(json!({ "model": id }));
+        }
+        let selected = models.iter().find(|m| m["id"] == current);
+        if let Some(text) = selected.and_then(|m| m["description"].as_str()) {
+            ui.label(RichText::new(text).size(12.0).color(theme::TEXT_SECONDARY));
+        }
+    }
+
+    fn draw_package_actions(&mut self, ui: &mut egui::Ui, m: &Manifest) {
+        let live = *self.bridge.live.lock().unwrap();
+        for (i, a) in m.actions.iter().enumerate() {
+            let on = match a.action {
+                Some(LiveAction::LookAtCamera) => live.looking,
+                Some(LiveAction::BurstTyping) => live.burst,
+                _ => false,
+            };
+            let variant = if on {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            };
+            let mut button = widgets::action_button(ui, &a.label, variant);
+            if i < 9 {
+                button = button.on_hover_text(format!("⌃⌥{}", i + 1));
+            }
+            if button.clicked() {
+                let _ = self.tx_render.send(RenderMsg::Action(i));
+            }
+        }
+    }
+
+    fn draw_model_controls(&mut self, ui: &mut egui::Ui, id: &str, m: &Manifest) {
+        if m.controls.is_empty() {
+            return;
+        }
+        widgets::section_card(ui, Some("MODEL SETTINGS"), |ui| {
+            let mut all = self.bridge.controls.lock().unwrap().clone();
+            let (mut changed, mut save) = (false, false);
+            for c in &m.controls {
+                let mut value = all[id][&c.id]
+                    .as_f64()
+                    .map_or(c.default, |v| v as f32)
+                    .clamp(c.min, c.max);
+                let r = ui.add(egui::Slider::new(&mut value, c.min..=c.max).text(&c.label));
+                if r.changed() {
+                    all[id][&c.id] = json!(value);
+                    changed = true;
+                }
+                // Write the file once the drag ends, not on every step.
+                save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            }
+            if ui.small_button("Reset").clicked() {
+                if let Some(o) = all.as_object_mut() {
+                    o.remove(id);
+                }
+                changed = true;
+                save = true;
+            }
+            if save {
+                if let Err(e) = crate::config::store(&controls_file(&self.shared), &all) {
+                    self.shared.report(json!({"renderError": e.to_string()}));
+                }
+            }
+            if changed {
+                *self.bridge.controls.lock().unwrap() = all;
+                self.bridge.controls_changed.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
+    fn draw_voice_card(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
+        widgets::section_card(ui, Some("MOUTH SHAPES"), |ui| {
+            let mut on = cfg["mouthShapes"] == true;
+            widgets::setting_row(
+                ui,
+                "Shape the mouth from speech",
+                Some("Listens to the microphone itself. Nothing is stored or sent."),
+                |ui| {
+                    if widgets::toggle_switch(ui, &mut on).changed() {
+                        self.patch(json!({"mouthShapes": on}));
+                    }
+                },
+            );
+            if !on {
+                return;
+            }
+            let current = cfg["micDevice"].as_str().unwrap_or("").to_owned();
+            egui::ComboBox::from_id_salt("mic_device")
+                .selected_text(if current.is_empty() {
+                    "System default microphone"
+                } else {
+                    &current
+                })
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current.is_empty(), "System default microphone")
+                        .clicked()
+                    {
+                        self.patch(json!({"micDevice": ""}));
+                    }
+                    let devices = self.bridge.voice.devices.lock().unwrap().clone();
+                    for name in devices {
+                        if ui.selectable_label(current == name, &name).clicked() {
+                            self.patch(json!({"micDevice": name}));
+                        }
+                    }
+                });
+            let state = if cfg["voiceEnabled"] != true {
+                "Microphone lip-sync is switched off"
+            } else {
+                status["voiceState"].as_str().unwrap_or("")
+            };
+            ui.label(RichText::new(state).size(11.5).color(theme::TEXT_SECONDARY));
+        });
+    }
+
     fn draw_live_panel(&mut self, ui: &mut egui::Ui) {
         widgets::pane_header(
             ui,
@@ -345,11 +550,29 @@ impl HoodieApp {
             Some("Override idle motion per channel during your stream."),
         );
 
+        let cfg = self.cached_cfg.clone();
+        let status = self.cached_status.clone();
+        widgets::section_card(ui, Some("CHARACTER MODEL"), |ui| {
+            let current = cfg["model"].as_str().unwrap_or("");
+            self.model_picker(ui, current, &status);
+            if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+        });
+
+        let active = self.bridge.active.lock().unwrap().clone();
+        let expression = self.bridge.live.lock().unwrap().expression;
         widgets::section_card(ui, Some("EXPRESSIONS"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for expr in Expression::ALL {
-                    let active = self.active_expression == *expr;
+                for (i, expr) in Expression::ALL.iter().enumerate() {
+                    if active
+                        .as_ref()
+                        .is_some_and(|(_, m)| !m.expressions.contains(expr))
+                    {
+                        continue;
+                    }
+                    let active = expression == *expr;
                     let variant = if active {
                         ButtonVariant::Primary
                     } else {
@@ -382,11 +605,10 @@ impl HoodieApp {
                             .corner_radius(theme::BUTTON_RADIUS)
                             .min_size(egui::vec2(96.0, 34.0)),
                         )
-                        .on_hover_text(format!("Set expression: {}", expr.label()))
+                        .on_hover_text(format!("{} · ⌃⌥⇧{}", expr.label(), i + 1))
                         .clicked()
                     {
                         let _ = variant;
-                        self.active_expression = *expr;
                         let _ = self.tx_render.send(RenderMsg::SetExpression(*expr));
                     }
                 }
@@ -396,56 +618,32 @@ impl HoodieApp {
         widgets::section_card(ui, Some("ACTIONS"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                if widgets::action_button(
-                    ui,
-                    if self.look_at_camera_on {
-                        "Looking at camera"
-                    } else {
-                        "Look at camera"
-                    },
-                    if self.look_at_camera_on {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                )
-                .clicked()
-                {
-                    self.look_at_camera_on = !self.look_at_camera_on;
-                    let _ = self.tx_render.send(RenderMsg::Trigger(LiveAction::LookAtCamera));
-                }
-                if widgets::action_button(ui, "Wink", ButtonVariant::Secondary).clicked() {
-                    let _ = self.tx_render.send(RenderMsg::Trigger(LiveAction::Wink));
-                }
-                if widgets::action_button(ui, "Nod yes", ButtonVariant::Secondary).clicked() {
-                    let _ = self.tx_render.send(RenderMsg::Trigger(LiveAction::NodYes));
-                }
-                if widgets::action_button(
-                    ui,
-                    if self.burst_typing_on {
-                        "Fast typing: ON"
-                    } else {
-                        "Fast typing"
-                    },
-                    if self.burst_typing_on {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                )
-                .clicked()
-                {
-                    self.burst_typing_on = !self.burst_typing_on;
-                    let _ = self.tx_render.send(RenderMsg::Trigger(LiveAction::BurstTyping));
+                if let Some((_, m)) = &active {
+                    self.draw_package_actions(ui, m);
                 }
             });
+            let hint = if self.hotkey_notice.is_empty() {
+                "Global hotkeys: ⌃⌥1–9 actions, ⌃⌥⇧1–7 expressions."
+            } else {
+                &self.hotkey_notice
+            };
+            ui.label(RichText::new(hint).size(11.5).color(theme::TEXT_SECONDARY));
         });
+
+        if let Some((id, m)) = &active {
+            self.draw_model_controls(ui, id, m);
+        }
+        // Only offered where the model has lip shapes, or while it is still on.
+        let shapes = active.as_ref().is_some_and(|(_, m)| m.uses("form"));
+        if shapes || cfg["mouthShapes"] == true {
+            self.draw_voice_card(ui, &cfg, &status);
+        }
 
         widgets::section_card(ui, Some("OUTPUT"), |ui| {
             widgets::setting_row(
                 ui,
                 "Syphon Metal Server",
-                Some("Hoodie Avatar · 1120 × 1120 transparent"),
+                Some("HoodTuber · 1120 × 1120 transparent"),
                 |ui| {
                     let live = self.bridge.syphon_clients.load(Ordering::Relaxed);
                     widgets::badge(
@@ -478,6 +676,7 @@ impl HoodieApp {
                 (StudioTab::Mic, "Mic"),
                 (StudioTab::Light, "Light"),
                 (StudioTab::Motion, "Motion"),
+                (StudioTab::Rig, "Rig"),
                 (StudioTab::App, "App"),
             ],
         );
@@ -490,6 +689,10 @@ impl HoodieApp {
             StudioTab::Mic => self.draw_tab_mic_inner(ui, &cfg, &status),
             StudioTab::Light => self.draw_tab_light_inner(ui, &cfg, &status),
             StudioTab::Motion => self.draw_tab_motion(ui, &cfg, &status),
+            StudioTab::Rig => {
+                let id = cfg["model"].as_str().unwrap_or("");
+                self.editor.draw(ui, &self.shared, id);
+            }
             StudioTab::App => self.draw_tab_app(ui, &status),
         });
     }
@@ -762,7 +965,7 @@ impl HoodieApp {
             let mut send = cfg["send"].as_bool().unwrap_or(true);
             widgets::setting_row(
                 ui,
-                "Send light to avatar",
+                "Scene light on avatar",
                 Some("Applies live sampled colors to the rim shader."),
                 |ui| {
                     if widgets::toggle_switch(ui, &mut send).changed() {
@@ -785,32 +988,12 @@ impl HoodieApp {
         );
 
         widgets::section_card(ui, Some("CHARACTER MODEL"), |ui| {
-            let current_model = cfg["model"].as_str().unwrap_or("default").to_owned();
+            let current_model = cfg["model"].as_str().unwrap_or("").to_owned();
+            if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            self.model_picker(ui, &current_model, status);
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("model_combo")
-                    .selected_text(if current_model == "default" {
-                        "Default (Hoodie v2)"
-                    } else {
-                        current_model.trim_end_matches(".png")
-                    })
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(current_model == "default", "Default (Hoodie v2)")
-                            .clicked()
-                        {
-                            self.patch(json!({"model": "default"}));
-                        }
-                        if let Some(list) = status["models"].as_array() {
-                            for m in list.iter().filter_map(|v| v.as_str()) {
-                                if ui
-                                    .selectable_label(current_model == m, m.trim_end_matches(".png"))
-                                    .clicked()
-                                {
-                                    self.patch(json!({"model": m}));
-                                }
-                            }
-                        }
-                    });
                 if widgets::action_button(ui, "Upload PNG…", ButtonVariant::Secondary).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("PNG", &["png"])
@@ -821,12 +1004,12 @@ impl HoodieApp {
                             fs::read(&path),
                         ) {
                             match models::import(&self.shared.file, fname, &bytes) {
-                                Ok(()) => {
+                                Ok(id) => {
                                     if let Ok(list) = models::scan(&self.shared.file) {
                                         self.shared.report(json!({"models": list}));
                                     }
-                                    self.patch(json!({"model": fname}));
-                                    self.model_notice = format!("Loaded {fname}");
+                                    self.patch(json!({"model": id}));
+                                    self.model_notice = format!("Loaded {id}");
                                 }
                                 Err(e) => self.model_notice = format!("Error: {e}"),
                             }
@@ -864,8 +1047,10 @@ impl HoodieApp {
 
         widgets::section_card(ui, Some("CHANNELS"), |ui| {
             for (idx, (key, label, min, max)) in [
-                ("head", "Head turn", -100, 100),
+                ("yaw", "Head turn", -100, 100),
+                ("head", "Head tilt", -100, 100),
                 ("nod", "Nod", -100, 100),
+                ("brow", "Eyebrows", -100, 100),
                 ("eyes", "Gaze", -100, 100),
                 ("contact", "Eye contact", 0, 100),
                 ("blink", "Blink", 0, 100),
@@ -874,6 +1059,16 @@ impl HoodieApp {
                 ("arms", "Typing", -100, 100),
             ]
             .into_iter()
+            .filter(|(key, ..)| {
+                !matches!(*key, "yaw" | "brow")
+                    || self
+                        .bridge
+                        .active
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|(_, m)| m.uses(key))
+            })
             .enumerate()
             {
                 if idx > 0 {
@@ -972,7 +1167,7 @@ impl HoodieApp {
                 self.show_wizard = true;
                 self.wizard_step = 1;
             }
-            if widgets::action_button(ui, "Quit Hoodie Avatar", ButtonVariant::Danger).clicked() {
+            if widgets::action_button(ui, "Quit HoodTuber", ButtonVariant::Danger).clicked() {
                 self.bridge.shutdown.store(true, Ordering::Relaxed);
                 std::process::exit(0);
             }
@@ -980,7 +1175,7 @@ impl HoodieApp {
     }
 }
 
-impl eframe::App for HoodieApp {
+impl eframe::App for HoodTuberApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let (minimized, focused) = ctx.input(|i| {
             let vp = i.viewport();
@@ -1038,7 +1233,7 @@ impl eframe::App for HoodieApp {
                         self.patch(json!({"send": send}));
                     }
                     ui.label(
-                        RichText::new("Auto Light")
+                        RichText::new("Scene light on avatar")
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
@@ -1065,7 +1260,9 @@ impl eframe::App for HoodieApp {
                     wizard::draw_setup_guide(self, ui, &cfg, &status);
                 } else {
                     match self.mode {
-                        AppMode::Live => self.draw_live_panel(ui),
+                        AppMode::Live => {
+                            egui::ScrollArea::vertical().show(ui, |ui| self.draw_live_panel(ui));
+                        }
                         AppMode::Studio => self.draw_studio_panel(ui),
                     }
                 }
@@ -1116,8 +1313,19 @@ fn spawn_render_thread(
         .spawn(move || {
             use tokio::sync::broadcast::error::TryRecvError;
             let mut anim = AnimationEngine::default();
+            let rx_scene = loader::watch(
+                device.clone(),
+                queue.clone(),
+                &res,
+                shared.clone(),
+                bridge.clone(),
+                loaded_model.clone(),
+            );
+            loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
+            let mut hotkey_at = Instant::now();
             let mut lights = [0.0f32; 19];
             let mut mouth_goal = 0.0f32;
+            let mut gate = shared.get()["gate"].as_f64().unwrap_or(-45.0) as f32;
             let mut typing_active = false;
             let mut last_tick = Instant::now();
             let mut fps = 60.0f32;
@@ -1126,16 +1334,39 @@ fn spawn_render_thread(
                 let frame_start = Instant::now();
 
                 while let Ok(msg) = rx_cmd.try_recv() {
+                    hotkey_at = Instant::now();
                     match msg {
-                        RenderMsg::SetExpression(e) => anim.set_expression(e),
-                        RenderMsg::Trigger(a) => anim.trigger(a),
+                        RenderMsg::SetExpression(e) => {
+                            if res.scene.manifest.expressions.contains(&e) {
+                                anim.set_expression(e);
+                                bridge.live.lock().unwrap().expression = e;
+                            }
+                        }
+                        RenderMsg::Action(i) => {
+                            let Some(a) = res.scene.manifest.actions.get(i) else {
+                                continue;
+                            };
+                            let Some(builtin) = a.action else {
+                                res.scene.trigger(i);
+                                continue;
+                            };
+                            anim.trigger(builtin);
+                            let mut live = bridge.live.lock().unwrap();
+                            match builtin {
+                                LiveAction::LookAtCamera => live.looking = !live.looking,
+                                LiveAction::BurstTyping => live.burst = !live.burst,
+                                _ => {}
+                            }
+                        }
                     }
                 }
 
                 loop {
                     match rx_events.try_recv() {
                         Ok((k, v)) => match k {
-                            "palette" | "light" => {
+                            // Only "light" is meant for the avatar: "palette" keeps coming while
+                            // sending is switched off.
+                            "light" => {
                                 if let Some(arr) = v.as_array() {
                                     if arr.len() == 19 {
                                         for (i, x) in arr.iter().enumerate() {
@@ -1155,23 +1386,58 @@ fn spawn_render_thread(
                                 typing_active = v.as_bool().unwrap_or(false);
                             }
                             "settings" => {
-                                if let Some(model) = v["model"].as_str() {
-                                    if model != loaded_model {
-                                        let (dir, rig_val) = load_model_bundle(&shared, model);
-                                        rig = RigParams::from_value(&rig_val);
-                                        loaded_model = model.to_owned();
-                                        let _ = res.reload_model(&device, &queue, &dir);
-                                    }
-                                }
                                 anim_cfg = AnimSettings::from_value(&v);
+                                gate = v["gate"].as_f64().unwrap_or(-45.0) as f32;
                             }
                             _ => {}
                         },
                         Err(TryRecvError::Lagged(_)) => {
                             let cfg = shared.get();
                             anim_cfg = AnimSettings::from_value(&cfg);
+                            gate = cfg["gate"].as_f64().unwrap_or(-45.0) as f32;
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
+
+                if let Ok((id, scene)) = rx_scene.try_recv() {
+                    res.scene = scene;
+                    rig = res.scene.rig.clone();
+                    loader::activate(&mut res.scene, &id, &shared, &bridge);
+                    loaded_model = id;
+                    let mut live = bridge.live.lock().unwrap();
+                    let actions = &res.scene.manifest.actions;
+                    let offers = |a| actions.iter().any(|b| b.action == Some(a));
+                    if live.looking && !offers(LiveAction::LookAtCamera) {
+                        anim.trigger(LiveAction::LookAtCamera);
+                        live.looking = false;
+                    }
+                    if live.burst && !offers(LiveAction::BurstTyping) {
+                        anim.trigger(LiveAction::BurstTyping);
+                        live.burst = false;
+                    }
+                    if !res.scene.manifest.expressions.contains(&live.expression) {
+                        live.expression = Expression::Neutral;
+                        anim.set_expression(Expression::Neutral);
+                    }
+                }
+
+                if bridge.controls_changed.swap(false, Ordering::Relaxed) {
+                    loader::apply_controls(&mut res.scene, &loaded_model, &bridge);
+                }
+
+                if bridge.reload_model.swap(false, Ordering::Relaxed) {
+                    let (dir, rig_val) = load_model_bundle(&shared, &loaded_model);
+                    // A broken package keeps the current scene on screen.
+                    match res.reload_model(&device, &queue, &dir) {
+                        Ok(()) => {
+                            rig = RigParams::from_value(&rig_val);
+                            loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
+                        }
+                        Err(e) => {
+                            eprintln!("Reload failed: {e:#}");
+                            shared.report(json!({"renderError":format!("{loaded_model} · {e:#}")}));
+                        }
                     }
                 }
 
@@ -1190,8 +1456,42 @@ fn spawn_render_thread(
                         .render_fps_x10
                         .store((fps * 10.0).round() as u32, Ordering::Relaxed);
 
-                    let pose = anim.step(dt, &anim_cfg, typing_active, mouth_goal);
-                    let uniforms = AvatarUniforms::from_state(pose, &rig, &lights);
+                    anim_cfg.accepts_typing = res.scene.manifest.keyboard;
+                    // A shortcut is a key press too; do not let it start typing.
+                    let typing = typing_active && hotkey_at.elapsed() > Duration::from_millis(400);
+                    let mut mouth = mouth_goal;
+                    let listening = bridge.voice.listening();
+                    // Without an OBS microphone our own capture also opens the mouth.
+                    // With one, OBS stays in charge so that muting there still works.
+                    // Decided per frame on a copy, never stored in the settings.
+                    let mut cfg = anim_cfg.clone();
+                    if listening && !cfg.mic_active {
+                        let over = bridge.voice.db() - gate;
+                        mouth = if over > 0.0 {
+                            ((over + 3.0) / 30.0).clamp(0.09, 1.0)
+                        } else {
+                            0.0
+                        };
+                        cfg.mic_active = true;
+                    }
+                    let mut pose = anim.step(dt, &cfg, typing, mouth);
+                    if listening && mouth > 0.0 && pose.mouth > 0.0 {
+                        pose.form = bridge.voice.form() * (pose.mouth * 4.0).min(1.0);
+                    }
+                    let ambient = res.scene.manifest.ambient;
+                    let mut uniforms = AvatarUniforms::from_state(
+                        pose,
+                        &rig,
+                        if ambient { &lights } else { &[0.0; 19] },
+                    );
+                    // Runs the package's springs; without it layers and hair stay rigid.
+                    res.scene.apply(
+                        &mut uniforms,
+                        pose,
+                        dt,
+                        anim_cfg.running,
+                        anim_cfg.auto_arms,
+                    );
                     res.render_and_publish(&device, &queue, &uniforms);
 
                     let target_fps = bridge.target_fps.load(Ordering::Relaxed).max(1) as u64;
@@ -1211,9 +1511,21 @@ fn spawn_render_thread(
 
 fn load_model_bundle(shared: &Shared, model: &str) -> (std::path::PathBuf, Value) {
     let dir = models::folder(&shared.file, model)
-        .unwrap_or_else(|_| models::folder(&shared.file, "default").unwrap());
-    let rig = models::read(&dir).unwrap_or_else(|_| models::preset(model == "default"));
+        .unwrap_or_else(|_| crate::config::models_dir(&shared.file));
+    let rig = models::read(&dir).unwrap_or_else(|_| models::preset());
     (dir, rig)
+}
+
+fn controls_file(shared: &Shared) -> std::path::PathBuf {
+    shared.file.with_file_name("controls.json")
+}
+
+fn load_controls(shared: &Shared) -> Value {
+    fs::read(controls_file(shared))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 pub fn draw_mic_meter(ui: &mut egui::Ui, db: f32, open_db: f32) {
@@ -1262,7 +1574,7 @@ pub fn run(shared: Shared) -> anyhow::Result<()> {
                     wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
                 limits.max_push_constant_size = 256;
                 wgpu::DeviceDescriptor {
-                    label: Some("hoodie-avatar"),
+                    label: Some("hoodtuber"),
                     required_features: wgpu::Features::PUSH_CONSTANTS,
                     required_limits: limits,
                     memory_hints: Default::default(),
@@ -1273,7 +1585,7 @@ pub fn run(shared: Shared) -> anyhow::Result<()> {
     );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Hoodie Avatar")
+            .with_title("HoodTuber")
             .with_inner_size([1120.0, 720.0])
             .with_min_inner_size([780.0, 540.0]),
         renderer: eframe::Renderer::Wgpu,
@@ -1281,9 +1593,9 @@ pub fn run(shared: Shared) -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Hoodie Avatar",
+        "HoodTuber",
         options,
-        Box::new(move |cc| Ok(Box::new(HoodieApp::new(cc, shared.clone())))),
+        Box::new(move |cc| Ok(Box::new(HoodTuberApp::new(cc, shared.clone())))),
     )
     .map_err(|e| anyhow::anyhow!("UI error: {e}"))
 }

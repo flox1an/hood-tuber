@@ -111,13 +111,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let home = select(vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -2.0), eye_x < 627.0);
     let gaze_offset = vec2<f32>(eyes * 8.0, nod * 1.5 * (1.0 - contact) - 5.0 * contact);
 
-    let lip = (p.x - lip_center.x) / mouth_width;
-    let shape = max(0.0, 1.0 - lip * lip);
+    // Lip shape from speech: form < 0 purses the mouth (rounded vowels such as O and U), > 0 spreads it (I, E).
+    let round_lips = max(-u.extra.w, 0.0);
+    let wide_lips = max(u.extra.w, 0.0);
+    let lip = (p.x - lip_center.x) / (mouth_width * (1.0 + 0.14 * wide_lips - 0.38 * round_lips));
+    let arch = max(0.0, 1.0 - lip * lip);
+    let shape = mix(arch, sqrt(arch), round_lips);
     let line = lip_center.y + curve * shape;
-    let gap = facial * mouth * shape;
+    let gap = facial * mouth * shape * (1.0 + 0.35 * round_lips - 0.2 * wide_lips);
     let top = line - 10.0 * gap;
     let bottom = line + 32.0 * gap;
-    let spread = select(32.0, -10.0, p.y < line) * facial * mouth * band(lip * 67.0, 12.0, 86.0);
+    let spread = select(32.0, -10.0, p.y < line) * facial * mouth * band(lip * 67.0, 12.0, 86.0) * (1.0 + 0.35 * round_lips - 0.2 * wide_lips);
     let falloff = select(100.0, 27.0, p.y < line);
     q.y -= spread * band(p.y - line, 0.0, falloff);
 

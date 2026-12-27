@@ -1,0 +1,39 @@
+{
+ "fps": 60,
+ "steps": [
+  {
+   "frames": 60,
+   "every": 2
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Raise paw"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Wave"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Both paws"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Paws together"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Paw to face"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Wave"
+  }
+ ]
+}

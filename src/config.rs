@@ -27,11 +27,13 @@ pub fn defaults() -> Value {
         "onboarded": false,
         "avatarName": "Avatar",
         "voiceEnabled": true,
-        "model": "default",
-        "targetFps": 60
+        "model": "",
+        "targetFps": 60,
+        "mouthShapes": false,
+        "micDevice": ""
     });
     for key in [
-        "head", "nod", "eyes", "contact", "blink", "mouth", "hood", "arms",
+        "head", "nod", "eyes", "contact", "blink", "mouth", "hood", "arms", "yaw", "brow",
     ] {
         v[key] = json!(0);
         v[format!("auto{key}")] = json!(true);
@@ -60,7 +62,7 @@ pub fn merge(base: &Value, patch: &Value, internal: bool) -> Result<Value> {
                 "size" => (5..=100).contains(&n),
                 "lightHz" => (3..=30).contains(&n),
                 "targetFps" => matches!(n, 30 | 60),
-                "arms" | "eyes" | "head" | "hood" | "nod" => (-100..=100).contains(&n),
+                "arms" | "eyes" | "head" | "hood" | "nod" | "yaw" | "brow" => (-100..=100).contains(&n),
                 _ => (0..=100).contains(&n),
             }),
             _ => false,
@@ -107,11 +109,17 @@ pub fn safe_model_name(name: &str) -> Option<String> {
 }
 
 pub fn load() -> Result<(PathBuf, Value)> {
-    let custom = env::var_os("HOODIE_DATA");
-    let dir = custom.clone().map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env::var_os("HOME").unwrap())
-            .join("Library/Application Support/Hoodie Avatar")
-    });
+    let custom = env::var_os("HOODTUBER_DATA");
+    let support = || PathBuf::from(env::var_os("HOME").unwrap()).join("Library/Application Support");
+    let dir = custom
+        .clone()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| support().join("HoodTuber"));
+    if custom.is_none() {
+        // Must run before the new folder is created.
+        let bundled = crate::models::bundled_dir();
+        crate::migrate::run(&support().join("Hoodie Avatar"), &dir, bundled.as_deref())?;
+    }
     fs::create_dir_all(&dir)?;
     let file = dir.join("settings.json");
     let mut v = defaults();

@@ -1,12 +1,12 @@
 use crate::ui::{
     draw_mic_meter, theme,
     widgets::{self, BadgeTone, ButtonVariant},
-    HoodieApp,
+    HoodTuberApp,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use serde_json::{json, Value};
 
-pub fn draw_setup_guide(app: &mut HoodieApp, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
+pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
     let step = app.wizard_step;
     let connected = status["connected"] == true;
     let mic = cfg["mic"].as_str().unwrap_or("");
@@ -119,7 +119,7 @@ pub fn draw_setup_guide(app: &mut HoodieApp, ui: &mut egui::Ui, cfg: &Value, sta
             4 => {
                 widgets::section_card(ui, Some("Ambient Rim Lighting"), |ui| {
                     ui.label(
-                        RichText::new("Samples the scene behind your avatar so the hoodie and rims reflect your real desktop colors.")
+                        RichText::new("Samples the scene behind your avatar so the edges of your avatar reflect your real desktop colors.")
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
@@ -144,7 +144,7 @@ pub fn draw_setup_guide(app: &mut HoodieApp, ui: &mut egui::Ui, cfg: &Value, sta
                             !src.is_empty(),
                             if src.is_empty() { "Optional" } else { src },
                         ),
-                        ("Model", true, cfg["model"].as_str().unwrap_or("default")),
+                        ("Model", true, cfg["model"].as_str().unwrap_or("")),
                     ]
                     .into_iter()
                     .enumerate()

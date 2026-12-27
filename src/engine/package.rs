@@ -1,0 +1,267 @@
+use super::animation::{Expression, LiveAction};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Manifest {
+    pub version: u32,
+    pub name: String,
+    /// One sentence shown in the model picker.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Square picture for the model picker, relative to the character folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub keyboard: bool,
+    #[serde(default)]
+    pub ambient: bool,
+    #[serde(default = "arms")]
+    pub arm_label: String,
+    #[serde(default = "breath")]
+    pub breath_label: String,
+    #[serde(default = "expressions")]
+    pub expressions: Vec<Expression>,
+    #[serde(default)]
+    pub actions: Vec<Button>,
+    /// Sliders this model offers; each is the graph signal `ctl.<id>`.
+    #[serde(default)]
+    pub controls: Vec<Control>,
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    #[serde(default)]
+    pub pulses: Vec<Pulse>,
+}
+fn expressions() -> Vec<Expression> {
+    Expression::ALL.to_vec()
+}
+fn arms() -> String {
+    "Arms".into()
+}
+fn breath() -> String {
+    "Breathing".into()
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Button {
+    pub label: String,
+    #[serde(default)]
+    pub action: Option<LiveAction>,
+    #[serde(default)]
+    pub signal: Option<String>,
+    #[serde(default)]
+    pub duration: f32,
+    #[serde(default)]
+    pub alternate: bool,
+    #[serde(default)]
+    pub automatic: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub id: String,
+    pub label: String,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pulse {
+    pub id: String,
+    pub interval: f32,
+    pub variation: f32,
+    pub rate: f32,
+    pub lead: f32,
+    pub duration: f32,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: String,
+    pub input: String,
+    #[serde(default)]
+    pub hz: f32,
+    #[serde(default)]
+    pub damping: f32,
+    #[serde(default)]
+    pub paused: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layer {
+    pub id: String,
+    pub image: String,
+    pub shader: String,
+    pub parent: Option<String>,
+    pub z: i32,
+    pub pivot: [f32; 2],
+    pub offset: [f32; 2],
+    pub scale: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+    pub mask: Option<String>,
+    pub clip: Option<String>,
+    pub deformers: Vec<Deformer>,
+    /// Constants for the layer shader, read as `placement.params`.
+    pub params: [f32; 4],
+    /// Up to four graph signals, read each frame as `placement.signals`.
+    pub signals: Vec<String>,
+    /// Output rectangle [x0, y0, x1, y1] in 0..1. Pixels outside are not shaded.
+    pub bounds: Option<[f32; 4]>,
+    /// Image whose alpha produces the rim-distance field instead of `image`.
+    /// Cut-out layers share the whole silhouette so cut edges get no rim light.
+    pub rim: Option<String>,
+}
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            id: "base".into(),
+            image: "avatar.png".into(),
+            shader: "sprite".into(),
+            parent: None,
+            z: 0,
+            pivot: [0.5; 2],
+            offset: [0.; 2],
+            scale: 1.,
+            rotation: 0.,
+            opacity: 1.,
+            mask: None,
+            clip: None,
+            deformers: vec![],
+            params: [0.; 4],
+            signals: vec![],
+            bounds: None,
+            rim: None,
+        }
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deformer {
+    pub input: String,
+    #[serde(default)]
+    pub shift: [f32; 2],
+    #[serde(default)]
+    pub degrees: f32,
+    #[serde(default)]
+    pub scale: f32,
+}
+
+pub fn asset(dir: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(
+        !name.is_empty()
+            && Path::new(name)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid asset path {name}"
+    );
+    let path = dir
+        .join(name)
+        .canonicalize()
+        .with_context(|| format!("Missing {name}"))?;
+    ensure!(
+        path.starts_with(dir.canonicalize()?) && path.is_file(),
+        "Asset outside character folder"
+    );
+    Ok(path)
+}
+pub fn read(dir: &Path) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(&fs::read(asset(dir, "character.json")?)?)?;
+    m.check()?;
+    Ok(m)
+}
+impl Manifest {
+    pub fn capabilities(&self) -> u8 {
+        self.ambient as u8 | ((self.keyboard as u8) << 1)
+    }
+    /// Whether anything in the package reads this signal.
+    pub fn uses(&self, signal: &str) -> bool {
+        let expression = |e: &str| e.split_whitespace().any(|t| t == signal);
+        self.nodes
+            .iter()
+            .any(|n| expression(&n.input) || n.paused.as_deref().is_some_and(expression))
+            || self.outputs.iter().any(|o| expression(o))
+            || self.layers.iter().any(|l| {
+                l.signals.iter().any(|s| s == signal)
+                    || l.deformers.iter().any(|d| d.input == signal)
+            })
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            self.controls.len() <= 12
+                && self.controls.iter().all(|c| {
+                    !c.label.is_empty()
+                        && c.min.is_finite()
+                        && c.max.is_finite()
+                        && c.min < c.max
+                        && (c.min..=c.max).contains(&c.default)
+                }),
+            "Invalid controls"
+        );
+        ensure!(
+            self.version == 1 && !self.name.trim().is_empty(),
+            "Unsupported version or missing name"
+        );
+        ensure!(
+            (1..=24).contains(&self.layers.len())
+                && self.nodes.len() <= 128
+                && self.outputs.len() <= 11
+                && self.actions.len() <= 32
+                && self.pulses.len() <= 16,
+            "Invalid package size"
+        );
+        ensure!(
+            self.expressions.contains(&Expression::Neutral),
+            "Missing Neutral expression"
+        );
+        let mut ids = std::collections::HashSet::new();
+        for l in &self.layers {
+            ensure!(
+                l.parent.as_ref().is_none_or(|p| ids.contains(p)),
+                "Parent of {} must precede child",
+                l.id
+            );
+            ensure!(
+                !l.id.is_empty() && ids.insert(l.id.clone()),
+                "Duplicate or empty layer id"
+            );
+            ensure!(
+                (0.01..=10.).contains(&l.scale)
+                    && (0.0..=1.).contains(&l.opacity)
+                    && l.deformers.len() <= 16
+                    && l.signals.len() <= 4
+                    && l.params.iter().all(|x| x.is_finite())
+                    && l.bounds.is_none_or(|[x0, y0, x1, y1]| {
+                        0. <= x0 && x0 < x1 && x1 <= 1. && 0. <= y0 && y0 < y1 && y1 <= 1.
+                    }),
+                "Invalid layer {}",
+                l.id
+            );
+        }
+        for a in &self.actions {
+            ensure!(
+                a.action.is_some() != a.signal.is_some()
+                    && (a.signal.is_none() || (0.05..=60.).contains(&a.duration)),
+                "Invalid action {}",
+                a.label
+            );
+        }
+        for p in &self.pulses {
+            ensure!(
+                p.interval > p.variation.abs() + p.lead && p.lead >= p.duration && p.duration > 0.,
+                "Invalid pulse {}",
+                p.id
+            );
+        }
+        Ok(())
+    }
+}

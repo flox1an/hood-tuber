@@ -1,0 +1,96 @@
+{
+ "fps": 60,
+ "steps": [
+  {
+   "frames": 180,
+   "every": 2
+  },
+  {
+   "frames": 90,
+   "every": 2,
+   "voice": 0.55
+  },
+  {
+   "frames": 20,
+   "every": 2
+  },
+  {
+   "frames": 60,
+   "every": 2,
+   "voice": 1.0
+  },
+  {
+   "frames": 120,
+   "every": 2,
+   "expression": "Laugh"
+  },
+  {
+   "frames": 30,
+   "every": 2,
+   "expression": "Neutral"
+  },
+  {
+   "frames": 120,
+   "every": 2,
+   "action": "Nod yes"
+  },
+  {
+   "frames": 60,
+   "every": 2,
+   "action": "Wink"
+  },
+  {
+   "frames": 200,
+   "every": 2,
+   "action": "Raise paw"
+  },
+  {
+   "frames": 200,
+   "every": 2,
+   "action": "Raise paw"
+  },
+  {
+   "frames": 90,
+   "every": 2,
+   "pose": {
+    "head": -0.9
+   }
+  },
+  {
+   "frames": 90,
+   "every": 2,
+   "pose": {
+    "head": 0.9
+   }
+  },
+  {
+   "frames": 90,
+   "every": 2,
+   "pose": {}
+  },
+  {
+   "frames": 45,
+   "every": 2,
+   "pose": {
+    "nod": 0.9
+   }
+  },
+  {
+   "frames": 90,
+   "every": 2,
+   "pose": {}
+  },
+  {
+   "frames": 45,
+   "every": 2,
+   "pose": {
+    "blink": 1
+   }
+  },
+  {
+   "frames": 60,
+   "every": 2,
+   "pose": {}
+  }
+ ]
+}

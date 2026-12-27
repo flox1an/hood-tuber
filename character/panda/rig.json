@@ -1,0 +1,28 @@
+{
+  "shader": "panda",
+  "face": true,
+  "left": [
+    470,
+    464
+  ],
+  "right": [
+    784,
+    464
+  ],
+  "mouth": [
+    628,
+    559
+  ],
+  "neck": [
+    627,
+    686
+  ],
+  "eyeWidth": 66,
+  "mouthWidth": 71,
+  "curve": 13,
+  "skin": "#493934",
+  "physics": {
+    "earBounce": 1.0,
+    "pawLift": 1.0
+  }
+}

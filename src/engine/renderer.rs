@@ -169,6 +169,7 @@ struct GpuLayer {
     pipeline: wgpu::RenderPipeline,
     art: wgpu::BindGroup,
     placement: Option<Placement>,
+    scissor: Option<[u32; 4]>,
 }
 pub struct Scene {
     pub manifest: Arc<Manifest>,
@@ -197,15 +198,28 @@ impl Scene {
         let graph = Graph::compile(&manifest, &data)?;
         let extra = Placement::layout(device);
         let mut layers = vec![];
+        let mut rims = std::collections::HashMap::new();
         let mut order: Vec<_> = (0..manifest.layers.len()).collect();
         order.sort_by_key(|&i| manifest.layers[i].z);
         for l in &manifest.layers {
+            let rim = match &l.rim {
+                Some(name) => {
+                    if !rims.contains_key(name) {
+                        let png = fs::read(package::asset(dir, name)?)?;
+                        let (w, h, _, field) = decode_avatar_png(&png)?;
+                        rims.insert(name.clone(), (w, h, field));
+                    }
+                    rims.get(name)
+                }
+                None => None,
+            };
             let art = AvatarGpuResources::build_bind_group(
                 device,
                 queue,
                 layout,
                 sampler,
                 &fs::read(package::asset(dir, &l.image)?)?,
+                rim,
             )
             .with_context(|| l.id.clone())?;
             let mut src = if l.shader == "sprite" {
@@ -242,6 +256,11 @@ impl Scene {
                 pipeline,
                 art,
                 placement,
+                scissor: l.bounds.map(|[x0, y0, x1, y1]| {
+                    let px = |v: f32| (v * OUTPUT_SIZE as f32).round() as u32;
+                    let (x, y) = (px(x0), px(y0));
+                    [x, y, px(x1) - x, px(y1) - y]
+                }),
             });
         }
         Ok(Self {
@@ -348,7 +367,7 @@ impl AvatarGpuResources {
 
         let scene = Scene::load(device, queue, dir, &bind_group_layout, &sampler)?;
         #[cfg(target_os = "macos")]
-        let mut syphon = SyphonOutput::new("Hoodie Avatar");
+        let mut syphon = SyphonOutput::new("HoodTuber");
         #[cfg(target_os = "macos")]
         if publish {
             let _ = syphon.init(device);
@@ -427,6 +446,8 @@ impl AvatarGpuResources {
                     0,
                     bytemuck::bytes_of(uniforms),
                 );
+                let [x, y, w, h] = layer.scissor.unwrap_or([0, 0, OUTPUT_SIZE, OUTPUT_SIZE]);
+                rpass.set_scissor_rect(x, y, w, h);
                 rpass.draw(0..3, 0..1);
             }
         }
@@ -459,8 +480,16 @@ impl AvatarGpuResources {
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         png_bytes: &[u8],
+        shared_rim: Option<&(u32, u32, Vec<u8>)>,
     ) -> Result<wgpu::BindGroup> {
         let (w, h, rgba, rim) = decode_avatar_png(png_bytes)?;
+        let rim = match shared_rim {
+            Some((rw, rh, field)) => {
+                ensure!((*rw, *rh) == (w, h), "Rim image size differs from the layer");
+                field.as_slice()
+            }
+            None => rim.as_slice(),
+        };
         let art_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("avatar_art"),
             size: wgpu::Extent3d {
@@ -516,7 +545,7 @@ impl AvatarGpuResources {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &rim,
+            rim,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(w),

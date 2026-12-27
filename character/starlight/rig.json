@@ -1,0 +1,28 @@
+{
+  "shader": "starlight",
+  "physics": {
+    "hairBounceY": 1.0,
+    "bodiceBounce": 1.0
+  },
+  "face": true,
+  "left": [
+    560,
+    378
+  ],
+  "right": [
+    708,
+    378
+  ],
+  "mouth": [
+    634,
+    470
+  ],
+  "neck": [
+    634,
+    563
+  ],
+  "eyeWidth": 44,
+  "mouthWidth": 26,
+  "curve": 6,
+  "skin": "#ffe0d8"
+}

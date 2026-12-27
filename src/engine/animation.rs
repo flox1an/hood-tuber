@@ -55,18 +55,6 @@ pub enum LiveAction {
     BurstTyping,
 }
 
-impl LiveAction {
-    #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
-        match self {
-            LiveAction::LookAtCamera => "Look at camera",
-            LiveAction::Wink => "Wink",
-            LiveAction::NodYes => "Nod yes",
-            LiveAction::BurstTyping => "Fast typing",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypingMode {
     Demo,
@@ -79,6 +67,7 @@ pub enum TypingMode {
 pub struct AnimSettings {
     pub running: bool,
     pub typing: TypingMode,
+    pub accepts_typing: bool,
     pub mic_active: bool,
     pub head: f32,
     pub nod: f32,
@@ -88,6 +77,12 @@ pub struct AnimSettings {
     pub mouth: f32,
     pub hood: f32,
     pub arms: f32,
+    /// Head turned away from the camera, -1..1.
+    pub yaw: f32,
+    pub auto_yaw: bool,
+    /// Eyebrows: -1 frown .. 1 raised.
+    pub brow: f32,
+    pub auto_brow: bool,
     pub auto_head: bool,
     pub auto_nod: bool,
     pub auto_eyes: bool,
@@ -110,6 +105,7 @@ impl AnimSettings {
         Self {
             running: b("running"),
             typing,
+            accepts_typing: true,
             mic_active: !v["mic"].as_str().unwrap_or("").is_empty(),
             head: f("head"),
             nod: f("nod"),
@@ -119,6 +115,10 @@ impl AnimSettings {
             mouth: f("mouth"),
             hood: f("hood"),
             arms: f("arms"),
+            yaw: f("yaw"),
+            auto_yaw: b("autoyaw"),
+            brow: f("brow"),
+            auto_brow: b("autobrow"),
             auto_head: b("autohead"),
             auto_nod: b("autonod"),
             auto_eyes: b("autoeyes"),
@@ -133,6 +133,7 @@ impl AnimSettings {
 
 /// Final resolved pose sent to the GPU shader (and optionally mirrored to OBS).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Pose {
     pub head: f32,
     pub nod: f32,
@@ -142,7 +143,16 @@ pub struct Pose {
     pub mouth: f32,
     pub hood: f32,
     pub arms: f32,
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default)]
+    pub brow: f32,
+    /// Lip shape: -1 round .. 1 wide. Set from the microphone analysis.
+    #[serde(default)]
+    pub form: f32,
     pub taps: [f32; 2],
+    #[serde(default)]
+    pub wink: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -254,11 +264,14 @@ impl Default for AnimationEngine {
     }
 }
 
+/// Seconds a wink takes.
+const WINK: f32 = 0.75;
+
 impl AnimationEngine {
     pub fn trigger(&mut self, action: LiveAction) {
         match action {
             LiveAction::LookAtCamera => self.look_at_camera_toggle = !self.look_at_camera_toggle,
-            LiveAction::Wink => self.wink_timer = 0.36,
+            LiveAction::Wink => self.wink_timer = WINK,
             LiveAction::NodYes => self.nod_timer = 0.9,
             LiveAction::BurstTyping => self.burst_typing_hold = !self.burst_typing_hold,
         }
@@ -287,7 +300,7 @@ impl AnimationEngine {
             if self.nod_timer > 0.0 {
                 self.nod_timer = (self.nod_timer - dt).max(0.0);
             }
-            if self.t > self.mode_end {
+            if cfg.accepts_typing && self.t > self.mode_end {
                 self.demo_typing = !self.demo_typing;
                 self.mode_end = self.t
                     + if self.demo_typing {
@@ -299,12 +312,21 @@ impl AnimationEngine {
             }
         }
 
-        let keyboard_typing = match cfg.typing {
-            TypingMode::Keys => typing_active,
-            TypingMode::Off => false,
-            TypingMode::Demo => self.demo_typing,
-        };
-        let effective_typing = keyboard_typing || self.burst_typing_hold;
+        let keyboard_typing = cfg.accepts_typing
+            && match cfg.typing {
+                TypingMode::Keys => typing_active,
+                TypingMode::Off => false,
+                TypingMode::Demo => self.demo_typing,
+            };
+        let effective_typing = keyboard_typing || (cfg.accepts_typing && self.burst_typing_hold);
+        if !cfg.accepts_typing {
+            // Discard residual keystrokes and a laptop pose when changing characters.
+            self.strokes = [0.; 2];
+            self.velocity = [0.; 2];
+            if self.target_y > 0.4 {
+                self.next_pose = self.t - dt;
+            }
+        }
 
         if running {
             if self.t > self.next_pose {
@@ -320,7 +342,11 @@ impl AnimationEngine {
                 self.target_look = self.rng.range(-1.0, 1.0);
                 self.next_look = self.t + self.rng.range(0.45, 2.8);
             }
-            let pitch_goal = if effective_typing { 0.86 } else { self.target_y };
+            let pitch_goal = if effective_typing {
+                0.86
+            } else {
+                self.target_y
+            };
             self.yaw += (self.target_x - self.yaw) * (1.0 - (-dt * 3.0).exp());
             self.pitch += (pitch_goal - self.pitch) * (1.0 - (-dt * 4.0).exp());
             self.look += (self.target_look - self.look) * (1.0 - (-dt * 19.0).exp());
@@ -461,8 +487,9 @@ impl AnimationEngine {
             contact.offer(Priority::Manual, 1.0);
         }
         if self.wink_timer > 0.0 {
-            let p = ((0.36 - self.wink_timer) / 0.36).clamp(0.0, 1.0);
-            let env = (p * std::f32::consts::PI).sin();
+            let p = ((WINK - self.wink_timer) / WINK).clamp(0.0, 1.0);
+            // Close quickly, hold, open again.
+            let env = ((p * std::f32::consts::PI).sin() * 2.2).min(1.0);
             blink.offer(Priority::Manual, env);
             head.offer(Priority::Manual, 0.22 * env);
         }
@@ -505,11 +532,42 @@ impl AnimationEngine {
             [(-final_arms).max(0.0), final_arms.max(0.0)]
         };
 
+        let looking = self.look_at_camera_hold || self.look_at_camera_toggle;
         Pose {
+            form: 0.0,
             head: head.resolve(0.0),
+            // The brows follow the expression, lift a little with speech and dip with a blink.
+            brow: if cfg.auto_brow {
+                let mood = match self.expression {
+                    Expression::Neutral => 0.0,
+                    Expression::Happy => 0.45,
+                    Expression::Laugh => 0.6,
+                    Expression::Wow => 1.0,
+                    Expression::Smirk => 0.3,
+                    Expression::Tired => -0.25,
+                    Expression::Focused => -0.8,
+                };
+                let speech = if mic_active { 0.35 * self.mouth_pose } else { 0.0 };
+                let attentive = if looking { 0.35 } else { 0.0 };
+                (mood + speech + attentive - 0.2 * blink.resolve(0.0)).clamp(-1.0, 1.0)
+            } else {
+                cfg.brow
+            },
+            // Slow idle turn; the slider takes over when Auto is off.
+            yaw: if running && cfg.auto_yaw && !looking {
+                0.35 * (self.t * 0.23).sin() + 0.2 * (self.t * 0.11).sin()
+            } else if cfg.auto_yaw {
+                0.0
+            } else {
+                cfg.yaw
+            },
             nod: nod.resolve(0.0),
             eyes: eyes.resolve(0.0),
-            contact: if running && cfg.auto_contact && !self.look_at_camera_hold && !self.look_at_camera_toggle {
+            contact: if running
+                && cfg.auto_contact
+                && !self.look_at_camera_hold
+                && !self.look_at_camera_toggle
+            {
                 self.contact
             } else {
                 target_contact
@@ -519,6 +577,7 @@ impl AnimationEngine {
             hood: hood.resolve(0.0),
             arms: final_arms,
             taps,
+            wink: self.wink_timer > 0.0 && running && cfg.auto_blink,
         }
     }
 }
@@ -527,6 +586,26 @@ impl AnimationEngine {
 mod tests {
     use super::*;
     use crate::config::defaults;
+
+    #[test]
+    fn panda_ignores_keyboard_demo_and_burst() {
+        let mut eng = AnimationEngine::default();
+        eng.trigger(LiveAction::BurstTyping);
+        let mut v = defaults();
+
+        for mode in ["keys", "demo"] {
+            v["typing"] = mode.into();
+            let mut cfg = AnimSettings::from_value(&v);
+            cfg.accepts_typing = false;
+            for _ in 0..360 {
+                let pose = eng.step(1. / 60., &cfg, true, 0.);
+                assert_eq!(pose.taps, [0., 0.]);
+                assert!(pose.nod < 0.5);
+            }
+        }
+        let other = AnimSettings::from_value(&defaults());
+        assert!((0..60).any(|_| eng.step(1. / 60., &other, true, 0.).taps != [0., 0.]));
+    }
 
     #[test]
     fn priority_override_order() {

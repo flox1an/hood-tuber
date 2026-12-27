@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "Portrait",
+  "keyboard": true,
+  "ambient": true,
+  "armLabel": "Typing",
+  "breathLabel": "Breathing",
+  "actions": [
+    {
+      "label": "Look at camera",
+      "action": "LookAtCamera"
+    },
+    {
+      "label": "Wink",
+      "action": "Wink"
+    },
+    {
+      "label": "Nod yes",
+      "action": "NodYes"
+    },
+    {
+      "label": "Fast typing",
+      "action": "BurstTyping"
+    }
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "image": "avatar.png",
+      "shader": "avatar.wgsl"
+    }
+  ],
+  "nodes": []
+}

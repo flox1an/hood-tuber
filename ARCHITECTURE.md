@@ -1,11 +1,13 @@
-# Hoodie Avatar — Architecture Concept (Native Rust, macOS & Windows)
+# HoodTuber — Architecture Concept (Native Rust, macOS & Windows)
+
+For the implemented character runtime and offline CLI, see [RIGGING.md](RIGGING.md). The platform and module layout below describes the original proposal. The current build targets macOS and Syphon.
 
 ## Vision
 
-Rebuild Hoodie Avatar into a **native, pure-Rust desktop application** that acts as a **live control deck and GPU avatar engine** for streaming — with identical rendering on both preview and OBS output, no browser required, and **macOS + Windows** treated as first-class platforms from day one.
+Rebuild HoodTuber into a **native, pure-Rust desktop application** that acts as a **live control deck and GPU avatar engine** for streaming — with identical rendering on both preview and OBS output, no browser required, and **macOS + Windows** treated as first-class platforms from day one.
 
 ```text
-                Hoodie Avatar (Native Rust)
+                HoodTuber (Native Rust)
                             │
            ┌────────────────┴────────────────┐
            │                                 │
@@ -48,7 +50,7 @@ Rebuild Hoodie Avatar into a **native, pure-Rust desktop application** that acts
 | macOS Output | Syphon Metal Server | Built into OBS on macOS (supports transparency out of the box) |
 | Windows Output | Spout2 | Open-source OBS Spout2 plugin (same GPU required on dual-GPU laptops); transparent Game Capture as fallback |
 | OBS Control Input | `tokio-tungstenite` (existing) | WebSocket v5: auth, mic meters, scene items, screenshots, `CreateInput` |
-| Platform Services | `src/platform/{macos,windows}.rs` | Keychain / Credential Manager, autostart, keyboard activity, tray menu |
+| Platform Services | `src/platform/{macos,windows}.rs` | Keychain / Credential Manager, autostart, keyboard activity |
 
 ---
 
@@ -65,18 +67,16 @@ src/
 │   ├── lighting.rs          OBS transform math & 6-patch linear-light sampler
 │   └── renderer.rs          wgpu pipeline, rim-distance texture, 1120×1120 render target
 ├── shaders/
-│   ├── avatar.wgsl          Hoodie avatar shader (ported from GLSL)
 │   └── portrait.wgsl        Generic portrait shader (ported from GLSL)
 ├── output/
 │   ├── mod.rs               AvatarOutput trait
 │   ├── syphon.rs            macOS Syphon Metal Server
 │   ├── spout.rs             Windows Spout2 sender
-│   └── http_legacy.rs       Optional HTTP/SSE bridge during migration
 ├── obs.rs                   OBS WebSocket v5 client
 ├── platform/
-│   ├── mod.rs               Platform trait (secrets, autostart, typing activity, tray)
+│   ├── mod.rs               Platform trait (secrets, autostart, typing activity)
 │   ├── macos.rs             Keychain, LaunchAgent, CGEventSource, NSStatusBar
-│   └── windows.rs           Credential Manager, Registry/Startup, GetLastInputInfo, tray
+│   └── windows.rs           Credential Manager, Registry/Startup, GetLastInputInfo
 └── ui/
     ├── mod.rs               eframe app shell & Live / Studio mode switcher
     ├── live.rs              Stream-time control deck (expressions, actions, presets, hotkeys)
@@ -123,25 +123,12 @@ This allows combining states naturally (e.g., smiling and looking at the camera 
 - **Studio Mode** (used for setup & tweaking):
   - 5-step Setup Guide
   - Character manager & rig editor
-  - OBS WebSocket connection & source tracking (adapted for Syphon/Spout2 sources as well as legacy Browser Sources)
+  - OBS WebSocket connection & source tracking (adapted for Syphon/Spout2 sources)
   - Mic meter with visual open/close (`-4 dB` hysteresis) threshold marker
   - Ambient lighting & interactive crop editor
 
 ---
 
-## Phased Migration Plan
-
-Keep the current working web-based app intact while building the native engine step by step:
-
-1. **Phase 1 — Core Foundation:** Typed `serde` state (`state.rs`), `engine/animation.rs` with per-channel priority stack, `AvatarOutput` trait.
-2. **Phase 2 — `wgpu` Renderer:** Port `avatar.frag` & `portrait.frag` to WGSL, generate rim-distance texture in Rust, render transparent `1120 × 1120` texture offscreen.
-3. **Phase 3 — macOS Syphon Prototype:** Publish the `wgpu` Metal texture via Syphon at 60 FPS and verify transparency inside OBS (`Syphon Client`).
-4. **Phase 4 — Native UI (`eframe` + `egui`):** Build Live Mode + Studio Mode + Crop Editor + Model Switcher on top of the shared engine.
-5. **Phase 5 — Windows Support:** Implement `platform/windows.rs` and `output/spout.rs` (Spout2 sender), then test on Windows with OBS.
-
----
-
 ## Compatibility During Migration
 
-- Existing `settings.json`, `models/` folders, and macOS Keychain entry (`local.hoodie-avatar.obs`) remain fully compatible.
-- `output/http_legacy.rs` keeps `http://127.0.0.1:4173/avatar` working until Syphon (macOS) and Spout2 (Windows) are verified.
+- Data of the former app name is copied once to `~/Library/Application Support/HoodTuber/` (`src/migrate.rs`). Characters are data folders, discovered at runtime; none is compiled into the program.

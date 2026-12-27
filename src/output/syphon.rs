@@ -28,7 +28,7 @@ struct NSRect {
 }
 
 /// Real macOS Syphon Metal Server using the Syphon.framework bundled inside OBS.app
-/// (or inside Hoodie Avatar.app/Contents/Frameworks/ when packaged).
+/// (or inside HoodTuber.app/Contents/Frameworks/ when packaged).
 pub struct SyphonOutput {
     pub server_name: String,
     pub server_uuid: String,

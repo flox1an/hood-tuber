@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "Hoodie v2",
+  "keyboard": true,
+  "ambient": true,
+  "armLabel": "Typing",
+  "breathLabel": "Breathing & hood",
+  "actions": [
+    {
+      "label": "Look at camera",
+      "action": "LookAtCamera"
+    },
+    {
+      "label": "Wink",
+      "action": "Wink"
+    },
+    {
+      "label": "Nod yes",
+      "action": "NodYes"
+    },
+    {
+      "label": "Fast typing",
+      "action": "BurstTyping"
+    }
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "image": "avatar.png",
+      "shader": "avatar.wgsl"
+    }
+  ],
+  "nodes": [],
+  "outputs": [
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "form"
+  ],
+  "description": "Bearded coder in a black hoodie with glasses and a laptop. Types along with your keyboard.",
+  "icon": "icon.png"
+}

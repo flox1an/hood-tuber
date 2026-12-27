@@ -8,8 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+        time::{Duration, Instant},
 };
 use tokio::{
     sync::mpsc,
@@ -53,7 +52,6 @@ fn names(data: &Value, key: &str, name: &str) -> Vec<String> {
 }
 fn blank(app: &Shared) {
     *app.geo.lock().unwrap() = Value::Null;
-    *app.image.lock().unwrap() = None;
     app.send("geometry", Value::Null);
     app.send("light", json!(vec![0.; 19]));
 }
@@ -185,7 +183,7 @@ impl Mic {
         self.voice(a, s, 20. * mag.log10(), "")
     }
 }
-fn placement(items: &Value, s: &Value, scene: &str, local: &HashSet<String>) -> Value {
+fn placement(items: &Value, s: &Value, scene: &str) -> Value {
     let visible: Vec<_> = items["sceneItems"]
         .as_array()
         .into_iter()
@@ -198,20 +196,18 @@ fn placement(items: &Value, s: &Value, scene: &str, local: &HashSet<String>) -> 
         .collect();
     let avatar_candidates: Vec<_> = visible
         .iter()
-        .filter(|i| matches!(i["inputKind"].as_str(), Some("syphon-input" | "browser_source")))
+        .filter(|i| {
+            matches!(
+                i["inputKind"].as_str(),
+                Some("syphon-input")
+            )
+        })
         .collect();
-    let mut av: Vec<_> = avatar_candidates
+    let av: Vec<_> = avatar_candidates
         .iter()
         .filter(|i| i["sourceName"] == s["avatarName"])
         .copied()
         .collect();
-    if av.is_empty() {
-        av = avatar_candidates
-            .iter()
-            .filter(|i| local.contains(text(i, "sourceName")))
-            .copied()
-            .collect()
-    }
     let b = if bg.len() == 1 {
         &bg[0]["sceneItemTransform"]
     } else {
@@ -236,8 +232,6 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
     let mut source = String::new();
     let mut input = String::new();
     let mut scene = String::new();
-    let mut local = HashSet::new();
-    let mut checked = HashMap::<String, Instant>::new();
     let mut request: Option<Instant> = None;
     let mut geometry = Value::Null;
     let mut seq = 0;
@@ -256,7 +250,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
             if let Some(last_mic) = mic.last {
                 next = next.min(last_mic + ms(320));
             }
-            if input != text(&s, "mic") || source != text(&s, "obsSource") {
+            if input != text(&s, "mic") || source != light_source(&s, a) {
                 next = now;
             } else if !source.is_empty() {
                 next = next.min(locate);
@@ -287,16 +281,15 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
            if !input.is_empty(){ask(&mut ws,"GetInputMute",&format!("mic{}",mic.version),json!({"inputName":input})).await?}
           }
           if mic.last.is_some_and(|t|t.elapsed()>=ms(320)){mic.last=None;mic.voice(a,&s,-80.,"No level from OBS")}
-          if source!=text(&s,"obsSource"){
-           source=text(&s,"obsSource").to_owned();blank(a);geometry=Value::Null;locate=now;capture=now;request=None;seq+=1;
+          if source!=light_source(&s,a){
+           source=light_source(&s,a).to_owned();blank(a);geometry=Value::Null;locate=now;capture=now;request=None;seq+=1;
            a.report(json!({"light":""}));
           }
           if source.is_empty(){continue}
           if now>=locate{locate=now+ms(550);ask(&mut ws,"GetCurrentProgramScene","program",json!({})).await?}
           if request.is_some_and(|t:Instant|t.elapsed()>=ms(5000)){bail!("OBS image timeout")}
           if request.is_none()&&now>=capture{
-           let editor=a.preview.lock().unwrap().is_some_and(|at|at.elapsed()<ms(1200));
-           let edge=if editor{512.}else{128.};
+           let edge=128_f64;
            let (w,h)=(num(&geometry,"width"),num(&geometry,"height"));
            let mut args=json!({"sourceName":source,"imageFormat":"png","imageWidth":128});
            if w>0.&&h>0.{let k=edge/w.max(h);args["imageWidth"]=json!((w*k).round().max(8.)as u32);args["imageHeight"]=json!((h*k).round().max(8.)as u32)}
@@ -306,7 +299,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
          }
          change=events.recv()=>match change{
           Ok(("settings",v))=>{if s["send"]!=v["send"]{a.send("light",json!(vec![0.;19]))}s=v;}
-          Ok(("refresh",_)) if ready=>{checked.clear();list(&mut ws).await?;}
+          Ok(("refresh",_)) if ready=>{list(&mut ws).await?;}
           Ok(("create_source",_)) if ready=>{
            ask(&mut ws,"GetCurrentProgramScene","program_then_create",json!({})).await?;
           }
@@ -376,7 +369,6 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               let source_name=if name.is_empty(){"Avatar"}else{name};
               if ok{
                a.report(json!({"sourceFeedback":format!("Created Syphon source \"{source_name}\" in scene \"{scene}\" (transparency enabled).")}));
-               checked.clear();
                list(&mut ws).await?;
                if !scene.is_empty(){ask(&mut ws,"GetSceneItemList","items",json!({"sceneName":scene})).await?}
               }else if rs["code"].as_i64()==Some(601){
@@ -387,29 +379,15 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               }
              }
              "items"=>{
-              for i in r["sceneItems"].as_array().into_iter().flatten().filter(|i|i["inputKind"]=="browser_source"){
-               let name=text(i,"sourceName");
-               if checked.get(name).is_none_or(|t|t.elapsed()>ms(15000)){
-                checked.insert(name.into(),Instant::now());
-                ask(&mut ws,"GetInputSettings",&format!("url:{name}"),json!({"inputName":name})).await?;
-               }
-              }
-              let next=placement(r,&s,&scene,&local);
+              let next=placement(r,&s,&scene);
               if geometry!=next{geometry=next;*a.geo.lock().unwrap()=geometry.clone();a.send("geometry",geometry.clone())}
-             }
-             _ if id.starts_with("url:")=>{
-              let url=text(&r["inputSettings"],"url").split(['?','#']).next().unwrap().trim_end_matches('/');
-              let name=&id[4..];local.remove(name);
-              if ["avatar","OBS.html"].iter().any(|k|url==a.url(k)||url==a.url(k).replace("127.0.0.1","localhost")){local.insert(name.to_owned());}
              }
              _ if id==format!("mic{}",mic.version)=>mic.mute(a,&s,r["inputMuted"].as_bool()),
              _ if id==format!("frame{seq}")=>{
               let Some(at)=request.take()else{continue};
-              let editor=a.preview.lock().unwrap().is_some_and(|t|t.elapsed()<ms(1200));
-              let result=text(r,"imageData").split_once(',').and_then(|(_,b)|B64.decode(b).ok()).and_then(|bytes|sample_into(&bytes,&s,&geometry,&mut decode_buf).ok().map(|p|(bytes,p)));
-              if let Some((bytes,p))=result{
-               if editor{*a.image.lock().unwrap()=Some((Instant::now(),bytes))}
-               a.send("palette",p.clone());if s["send"]==true{a.send("light",p)}
+              let result=text(r,"imageData").split_once(',').and_then(|(_,b)|B64.decode(b).ok()).and_then(|bytes|sample_into(&bytes,&s,&geometry,&mut decode_buf).ok());
+              if let Some(p)=result{
+               if s["send"]==true{a.send("light",p)}
                a.report(json!({"light":"active"}));
                capture=at+Duration::from_secs_f64(1./num(&s,"lightHz"));
               }else{blank(a);a.report(json!({"light":"No image"}));capture=Instant::now()+ms(600)}
@@ -421,5 +399,13 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
           }
          }
         }
+    }
+}
+
+fn light_source<'a>(cfg: &'a Value, a: &crate::App) -> &'a str {
+    if a.capabilities.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0 {
+        ""
+    } else {
+        text(cfg, "obsSource")
     }
 }

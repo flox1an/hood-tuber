@@ -1,13 +1,13 @@
 use crate::ui::{
     theme,
     widgets::{self, BadgeTone},
-    HoodieApp,
+    HoodTuberApp,
 };
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use serde_json::{json, Value};
 
 /// Native interactive light-sampling crop editor window.
-pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
+pub fn draw_crop_window(app: &mut HoodTuberApp, ctx: &egui::Context, cfg: &Value) {
     if !app.show_crop_editor {
         return;
     }
@@ -23,11 +23,6 @@ pub fn draw_crop_window(app: &mut HoodieApp, ctx: &egui::Context, cfg: &Value) {
         .resizable(true)
         .default_size([560.0, 440.0])
         .show(ctx, |ui| {
-            if app.last_crop_req.elapsed().as_millis() > 350 {
-                app.last_crop_req = std::time::Instant::now();
-                *app.shared.preview.lock().unwrap() = Some(std::time::Instant::now());
-            }
-
             let src_name = cfg["obsSource"].as_str().unwrap_or("No OBS background");
             widgets::pane_header(ui, "Sampling Region", Some(&format!("Source: {src_name}")));
 

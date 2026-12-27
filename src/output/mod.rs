@@ -14,20 +14,3 @@ pub trait AvatarOutput: Send {
     fn publish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Result<()>;
     fn stop(&mut self);
 }
-
-/// No-op output used when only previewing or streaming via the legacy HTTP Browser Source.
-#[allow(dead_code)]
-pub struct NullOutput;
-
-impl AvatarOutput for NullOutput {
-    fn name(&self) -> &'static str {
-        "HTTP Browser Source (legacy)"
-    }
-    fn start(&mut self) -> Result<()> {
-        Ok(())
-    }
-    fn publish(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _texture: &wgpu::Texture) -> Result<()> {
-        Ok(())
-    }
-    fn stop(&mut self) {}
-}

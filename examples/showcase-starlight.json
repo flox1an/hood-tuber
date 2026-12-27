@@ -1,0 +1,34 @@
+{
+ "fps": 60,
+ "steps": [
+  {
+   "frames": 60,
+   "every": 2
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Nod yes"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Hair flip"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Sleeve motion"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Hair flip"
+  },
+  {
+   "frames": 190,
+   "every": 2,
+   "action": "Sleeve motion"
+  }
+ ]
+}

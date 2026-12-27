@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "name": "Starlight",
+  "keyboard": true,
+  "ambient": false,
+  "armLabel": "Sleeves",
+  "breathLabel": "Breathing",
+  "actions": [
+    {
+      "label": "Look at camera",
+      "action": "LookAtCamera"
+    },
+    {
+      "label": "Wink",
+      "action": "Wink"
+    },
+    {
+      "label": "Nod yes",
+      "action": "NodYes"
+    },
+    {
+      "label": "Sleeve motion",
+      "action": "BurstTyping"
+    }
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "image": "avatar.png",
+      "shader": "avatar.wgsl"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "root",
+      "input": "head",
+      "hz": 1.9,
+      "damping": 0.69,
+      "paused": "head"
+    },
+    {
+      "id": "earrings",
+      "input": "root",
+      "hz": 2.4,
+      "damping": 0.33
+    },
+    {
+      "id": "shoulder",
+      "input": "3.2 breath * 2.5 nod * -",
+      "hz": 2.3,
+      "damping": 0.8
+    },
+    {
+      "id": "fabric",
+      "input": "shoulder 1.1 armL armR + * +",
+      "hz": 1.52,
+      "damping": 0.34
+    },
+    {
+      "id": "tipL",
+      "input": "root time 1.63 * -0.52 + sin 0.13 * breath -1 * 0.1 * + +",
+      "hz": 0.81,
+      "damping": 0.48,
+      "paused": "head"
+    },
+    {
+      "id": "verticalL",
+      "input": "10 nod * 3 breath * - -9 root * - 10 tipL root - -1 max 1 min * tipL root - -1 max 1 min * 0.32 tipL.v sq * 6 min + -",
+      "hz": 1.15,
+      "damping": 0.32
+    },
+    {
+      "id": "armL",
+      "input": "left autoArms time 1.26 * -0.9 + sin 0.21 * breath 0.25 * + 0 ? +",
+      "hz": 2.1,
+      "damping": 0.71,
+      "paused": "left"
+    },
+    {
+      "id": "tipR",
+      "input": "root time 1.63 * 0.52 + sin 0.13 * breath 1 * 0.1 * + +",
+      "hz": 1.05,
+      "damping": 0.48,
+      "paused": "head"
+    },
+    {
+      "id": "verticalR",
+      "input": "10 nod * 3 breath * - 9 root * - 10 tipR root - -1 max 1 min * tipR root - -1 max 1 min * 0.32 tipR.v sq * 6 min + -",
+      "hz": 1.3100001,
+      "damping": 0.32
+    },
+    {
+      "id": "armR",
+      "input": "right autoArms time 1.26 * 0.9 + sin 0.21 * breath 0.25 * + 0 ? +",
+      "hz": 2.1,
+      "damping": 0.71,
+      "paused": "right"
+    }
+  ],
+  "outputs": [
+    "root",
+    "tipL",
+    "tipR",
+    "running earrings head - 0 ?",
+    "armL",
+    "armR",
+    "shoulder",
+    "fabric shoulder - param.bodiceBounce * -3.2 max 3.2 min",
+    "running verticalL 10 nod * 3 breath * - -9 head * - - param.hairBounceY * -26 max 26 min 0 ?",
+    "running verticalR 10 nod * 3 breath * - 9 head * - - param.hairBounceY * -26 max 26 min 0 ?"
+  ],
+  "description": "Star-themed idol with twin tails. Simple single-image model.",
+  "icon": "icon.png"
+}

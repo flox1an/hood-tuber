@@ -2,38 +2,49 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked --release
-app="dist/Hoodie Avatar.app"
-iconset=target/Hoodie.iconset
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
+app="dist/HoodTuber.app"
+resources="$app/Contents/Resources"
+iconset=target/HoodTuber.iconset
+mkdir -p "$app/Contents/MacOS" "$resources" "$iconset"
 for size in 16 32 128 256 512; do
  for scale in 1 2; do
   suffix=""
   if [ "$scale" = 2 ]; then suffix="@2x"; fi
-  sips -Z "$((size*scale))" character/v2/idle.png --out "$iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+  sips -Z "$((size*scale))" assets/icon.png --out "$iconset/icon_${size}x${size}${suffix}.png" >/dev/null
  done
 done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/Hoodie.icns"
+iconutil -c icns "$iconset" -o "$resources/HoodTuber.icns"
+
+# Characters are data: every folder in character/ ships, work material does not.
+ship_characters() {
+ rm -rf "$1"
+ mkdir -p "$1"
+ rsync -a --exclude plates --exclude '.*' character/ "$1/"
+}
+ship_characters "$resources/characters"
+ship_characters dist/characters
+
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Hoodie Avatar</string>
-<key>CFBundleExecutable</key><string>hoodie-avatar</string>
-<key>CFBundleIdentifier</key><string>local.hoodie-avatar</string>
+<key>CFBundleName</key><string>HoodTuber</string>
+<key>CFBundleExecutable</key><string>hoodtuber</string>
+<key>CFBundleIdentifier</key><string>local.hoodtuber</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleIconFile</key><string>Hoodie.icns</string>
+<key>CFBundleIconFile</key><string>HoodTuber.icns</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Only used to shape the mouth of your avatar while you speak.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-cp target/release/hoodie-avatar "$app/Contents/MacOS/hoodie-avatar.new"
-mv "$app/Contents/MacOS/hoodie-avatar.new" "$app/Contents/MacOS/hoodie-avatar"
-codesign --force --sign - --identifier local.hoodie-avatar "$app"
+cp target/release/hoodtuber "$app/Contents/MacOS/hoodtuber.new"
+mv "$app/Contents/MacOS/hoodtuber.new" "$app/Contents/MacOS/hoodtuber"
+codesign --force --sign - --identifier local.hoodtuber "$app"
 codesign --verify --strict "$app"
-cp target/release/hoodie-avatar dist/hoodie-avatar.new
-codesign --force --sign - --identifier local.hoodie-avatar dist/hoodie-avatar.new
-codesign --verify --strict dist/hoodie-avatar.new
-mv dist/hoodie-avatar.new dist/hoodie-avatar
-ditto -c -k --keepParent "$app" dist/Hoodie-Avatar-macOS.zip
+cp target/release/hoodtuber dist/hoodtuber.new
+codesign --force --sign - --identifier local.hoodtuber dist/hoodtuber.new
+codesign --verify --strict dist/hoodtuber.new
+mv dist/hoodtuber.new dist/hoodtuber
+ditto -c -k --keepParent "$app" dist/HoodTuber-macOS.zip

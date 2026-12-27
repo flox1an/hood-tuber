@@ -34,6 +34,7 @@ enum StudioTab {
 struct AvatarPaintCallback {
     uniforms: AvatarUniforms,
     reload_model: Option<(Vec<u8>, bool)>,
+    shared: Shared,
 }
 
 impl CallbackTrait for AvatarPaintCallback {
@@ -51,6 +52,19 @@ impl CallbackTrait for AvatarPaintCallback {
             }
             queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
             res.render_and_publish(device, queue, egui_encoder);
+            #[cfg(target_os = "macos")]
+            {
+                let uuid = res.syphon_uuid();
+                if !uuid.is_empty() {
+                    let cur = self.shared.status.lock().unwrap()["syphonUuid"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    if cur != uuid {
+                        self.shared.report(json!({"syphonUuid": uuid}));
+                    }
+                }
+            }
         }
         Vec::new()
     }
@@ -241,6 +255,7 @@ impl HoodieApp {
         let cb = AvatarPaintCallback {
             uniforms,
             reload_model: self.pending_reload.take(),
+            shared: self.shared.clone(),
         };
         ui.painter()
             .add(Callback::new_paint_callback(rect.shrink(2.0), cb));

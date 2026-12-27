@@ -334,14 +334,14 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               if scene.is_empty(){
                a.report(json!({"sourceFeedback":"No active OBS program scene found."}));
               }else{
+               let uuid=a.status.lock().unwrap()["syphonUuid"].as_str().unwrap_or("").to_owned();
+               let mut settings=json!({"allow_transparency":true});
+               if !uuid.is_empty(){settings["uuid"]=json!(uuid)}
                ask(&mut ws,"CreateInput","create_avatar",json!({
                 "sceneName":scene,
                 "inputName":source_name,
                 "inputKind":"syphon-input",
-                "inputSettings":{
-                 "allow_transparency":true,
-                 "server":"Hoodie Avatar"
-                },
+                "inputSettings":settings,
                 "sceneItemEnabled":true
                })).await?;
               }

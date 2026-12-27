@@ -31,6 +31,7 @@ struct NSRect {
 /// (or inside Hoodie Avatar.app/Contents/Frameworks/ when packaged).
 pub struct SyphonOutput {
     pub server_name: String,
+    pub server_uuid: String,
     server: *mut Object,
     cmd_queue: *mut Object,
     active: bool,
@@ -45,6 +46,7 @@ impl SyphonOutput {
     pub fn new(server_name: impl Into<String>) -> Self {
         Self {
             server_name: server_name.into(),
+            server_uuid: String::new(),
             server: std::ptr::null_mut(),
             cmd_queue: std::ptr::null_mut(),
             active: false,
@@ -146,6 +148,23 @@ impl SyphonOutput {
             self.cmd_queue = cmd_queue;
             self.active = true;
             self.last_error.clear();
+
+            // Read SyphonServerDescriptionUUIDKey so OBS can pre-select this exact server.
+            let desc: *mut Object = msg_send![server, serverDescription];
+            if !desc.is_null() {
+                let key_c = CString::new("SyphonServerDescriptionUUIDKey").unwrap_or_default();
+                let key_ns: *mut Object =
+                    msg_send![class!(NSString), stringWithUTF8String: key_c.as_ptr()];
+                let uuid_ns: *mut Object = msg_send![desc, objectForKey: key_ns];
+                if !uuid_ns.is_null() {
+                    let utf8: *const std::os::raw::c_char = msg_send![uuid_ns, UTF8String];
+                    if !utf8.is_null() {
+                        self.server_uuid = std::ffi::CStr::from_ptr(utf8)
+                            .to_string_lossy()
+                            .into_owned();
+                    }
+                }
+            }
         }
         Ok(())
     }

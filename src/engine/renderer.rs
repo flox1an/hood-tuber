@@ -358,6 +358,11 @@ impl AvatarGpuResources {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn syphon_uuid(&self) -> &str {
+        &self.syphon.server_uuid
+    }
+
     pub fn reload_model(
         &mut self,
         device: &wgpu::Device,

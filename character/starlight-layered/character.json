@@ -149,13 +149,7 @@
           "input": "tiltOut",
           "degrees": 4.0
         },
-        {
-          "input": "pitch",
-          "shift": [
-            0,
-            0.00857
-          ]
-        },
+        {"input": "pitch", "shift": [0, 0.004]},
         {
           "input": "breath",
           "shift": [
@@ -221,14 +215,7 @@
             0
           ]
         },
-        {
-          "input": "pitch",
-          "scale": 0.028,
-          "shift": [
-            0,
-            0.00286
-          ]
-        }
+        {"input": "pitch", "shift": [0, 0.0064]}
       ],
       "bounds": [
         0.235,
@@ -381,6 +368,8 @@
       ],
       "rim": "silhouette.png"
     },
+    {"id": "strandL", "image": "strand_l.png", "shader": "avatar.wgsl", "params": [1, -1, 0, 0], "signals": ["lagL1", "flickL2", "flickL3", "curlL"], "bounds": [0.0021, 0.0, 0.5221, 0.9386], "parent": "skull", "z": -9, "deformers": [{"input": "turn", "degrees": 4.0, "shift": [-0.01571, 0.01429]}, {"input": "tiltOut", "degrees": -3.6, "shift": [0.01571, -0.01286]}, {"input": "face", "shift": [0.01, 0]}], "pivot": [0.505, 0.4129], "rim": "silhouette.png"},
+    {"id": "strandR", "image": "strand_r.png", "shader": "avatar.wgsl", "params": [1, 1, 0, 0], "signals": ["lagR1", "flickR2", "flickR3", "curlR"], "bounds": [0.4779, 0.0, 0.9971, 0.9393], "parent": "skull", "z": -9, "deformers": [{"input": "turn", "degrees": 4.0, "shift": [-0.01571, -0.01429]}, {"input": "tiltOut", "degrees": -3.6, "shift": [0.01571, 0.01286]}, {"input": "face", "shift": [0.01, 0]}], "pivot": [0.505, 0.4129], "rim": "silhouette.png"},
     {
       "id": "curtain",
       "image": "curtain.png",
@@ -534,14 +523,7 @@
             0
           ]
         },
-        {
-          "input": "pitch",
-          "scale": 0.016,
-          "shift": [
-            0,
-            0.00214
-          ]
-        }
+        {"input": "pitch", "shift": [0, -0.0024]}
       ],
       "rim": "silhouette.png",
       "pivot": [
@@ -784,90 +766,46 @@
       "paused": "turn"
     },
     {"id": "flow", "input": "root.v sq 12 min", "hz": 0.35, "damping": 1.0},
-    {
-      "id": "waveL1",
-      "input": "root time 2.17 * 0.4 + sin time 3.71 * 0.92 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 1.05,
-      "damping": 0.55,
-      "paused": "root"
-    },
-    {
-      "id": "waveL2",
-      "input": "waveL1 time 2.83 * 2.1 + sin time 4.39 * 4.83 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 0.85,
-      "damping": 0.5,
-      "paused": "root"
-    },
-    {
-      "id": "waveL3",
-      "input": "waveL2 time 1.93 * 3.6 + sin time 3.29 * 8.28 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 0.68,
-      "damping": 0.45,
-      "paused": "root"
-    },
+    {"id": "swayMid", "input": "lean 11.9 * rock 22 * + turn 13.8 * - tiltOut 18.4 * + face 12.5 * + lift 15.9 * - swish 19 * -", "hz": 0.0},
+    {"id": "swayTip", "input": "lean 5.2 * rock 18.4 * + turn 7.7 * - tiltOut 16 * + face 12.5 * + lift 46 * - swish 56 * -", "hz": 0.0},
+    {"id": "waveL1", "input": "root time 2.17 * 0.4 + sin time 3.71 * 0.92 + sin 0.7 * + flow 0.05 * 0.05 + * +", "hz": 1.6, "damping": 0.55, "paused": "root"},
+    {"id": "waveL2", "input": "swayMid time 2.83 * 2.1 + sin time 4.39 * 4.83 + sin 0.7 * + flow 0.05 * 0.05 + * 25 * +", "hz": 0.75, "damping": 0.45},
+    {"id": "easeL3", "input": "swayTip time 1.93 * 3.6 + sin time 3.29 * 8.28 + sin 0.7 * + flow 0.05 * 0.05 + * 25 * +", "hz": 0.8, "damping": 0.6},
+    {"id": "waveL3", "input": "easeL3", "hz": 0.55, "damping": 0.32},
     {
       "id": "lagL1",
-      "input": "waveL1 root - ctl.hair * swish 1.2 * -",
+      "input": "waveL1 root - ctl.hair *",
       "hz": 8.0,
       "damping": 0.9
     },
-    {
-      "id": "lagL2",
-      "input": "waveL2 root - ctl.hair * face 0.4 * - swish 2.4 * -",
-      "hz": 8.0,
-      "damping": 0.9
-    },
-    {
-      "id": "lagL3",
-      "input": "waveL3 root - ctl.hair * face 0.8 * - swish 3.6 * -",
-      "hz": 8.0,
-      "damping": 0.9
-    },
+    {"id": "lagL2", "input": "waveL2 swayMid - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "lagL3", "input": "waveL3 swayTip - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
     {
       "id": "curlL",
       "input": "pitch.v 0.9 * tilt.v 1.6 * + turn.v 0.4 * + swish.v 0.6 * +",
       "hz": 1.15,
       "damping": 0.45
     },
-    {
-      "id": "waveR1",
-      "input": "root time 2.41 * 1.3 + sin time 3.97 * 2.99 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 1.32,
-      "damping": 0.55,
-      "paused": "root"
-    },
-    {
-      "id": "waveR2",
-      "input": "waveR1 time 3.07 * 4.4 + sin time 4.61 * 10.12 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 1.02,
-      "damping": 0.5,
-      "paused": "root"
-    },
-    {
-      "id": "waveR3",
-      "input": "waveR2 time 1.79 * 5.2 + sin time 3.53 * 11.96 + sin 0.7 * + flow 0.05 * 0.05 + * +",
-      "hz": 0.8,
-      "damping": 0.45,
-      "paused": "root"
-    },
+    {"id": "waveR1", "input": "root time 2.41 * 1.3 + sin time 3.97 * 2.99 + sin 0.7 * + flow 0.05 * 0.05 + * +", "hz": 1.85, "damping": 0.55, "paused": "root"},
+    {"id": "waveR2", "input": "swayMid time 3.07 * 4.4 + sin time 4.61 * 10.12 + sin 0.7 * + flow 0.05 * 0.05 + * 25 * +", "hz": 0.85, "damping": 0.45},
+    {"id": "easeR3", "input": "swayTip time 1.79 * 5.2 + sin time 3.53 * 11.96 + sin 0.7 * + flow 0.05 * 0.05 + * 25 * +", "hz": 0.9, "damping": 0.6},
+    {"id": "waveR3", "input": "easeR3", "hz": 0.62, "damping": 0.32},
     {
       "id": "lagR1",
-      "input": "waveR1 root - ctl.hair * swish 1.2 * -",
+      "input": "waveR1 root - ctl.hair *",
       "hz": 8.0,
       "damping": 0.9
     },
-    {
-      "id": "lagR2",
-      "input": "waveR2 root - ctl.hair * face 0.4 * - swish 2.4 * -",
-      "hz": 8.0,
-      "damping": 0.9
-    },
-    {
-      "id": "lagR3",
-      "input": "waveR3 root - ctl.hair * face 0.8 * - swish 3.6 * -",
-      "hz": 8.0,
-      "damping": 0.9
-    },
+    {"id": "lagR2", "input": "waveR2 swayMid - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "lagR3", "input": "waveR3 swayTip - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "decoL2", "input": "swayMid time 3.31 * 1.7 + sin time 5.03 * 3.91 + sin 0.7 * + flow 0.05 * 0.1 + * 30 * +", "hz": 1.25, "damping": 0.28},
+    {"id": "decoL3", "input": "swayTip time 2.41 * 0.2 + sin time 3.93 * 0.46 + sin 0.7 * + flow 0.05 * 0.1 + * 30 * +", "hz": 1.0, "damping": 0.22},
+    {"id": "flickL2", "input": "decoL2 swayMid - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "flickL3", "input": "decoL3 swayTip - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "decoR2", "input": "swayMid time 3.53 * 4.0 + sin time 5.39 * 9.2 + sin 0.7 * + flow 0.05 * 0.1 + * 30 * +", "hz": 1.4, "damping": 0.28},
+    {"id": "decoR3", "input": "swayTip time 2.63 * 5.6 + sin time 4.29 * 12.88 + sin 0.7 * + flow 0.05 * 0.1 + * 30 * +", "hz": 1.12, "damping": 0.22},
+    {"id": "flickR2", "input": "decoR2 swayMid - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
+    {"id": "flickR3", "input": "decoR3 swayTip - 0.04 * ctl.hair *", "hz": 8.0, "damping": 0.9},
     {
       "id": "curlR",
       "input": "pitch.v 0.9 * tilt.v 1.6 * - turn.v 0.4 * - swish.v 0.6 * -",

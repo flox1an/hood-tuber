@@ -117,8 +117,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let hair = smoothstep(197.0,365.0,x)*smoothstep(200.0,590.0,y);
 
     if kind == 1 {
-        // One layer per tail (params.y: -1 left, 1 right). Signals: three chained
-        // springs from root to tip, so motion runs down as a wave, and a loose
+        // One layer per tail (params.y: -1 left, 1 right). Signals: how far
+        // root, middle and tip trail behind the head (the tip latest), and a loose
         // vertical spring that lets the curls stretch and coil again.
         let hand = placement.params.y;
         let k = clamp((y-230.0)/900.0,0.0,1.0);

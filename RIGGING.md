@@ -308,7 +308,7 @@ Sliders "Head turn" (yaw) and "Eyebrows" only appear when the package reads `yaw
 | Smooth, calm posture | `head` → spring `hz` 0.6, damping 1.0 |
 | Idle sway | `time 0.23 * sin 0.22 *` added to the posture node |
 | Calm down while looking at camera | multiply idle terms with `1 contact 0.85 * -` |
-| Hair lag (follow-through) | chain `root → wave1 → wave2 → wave3` (lower hz toward the tip), then `lag = wave root -` with hz 8 |
+| Hair lag (follow-through) | hair is passive: put where rigid head and body motion would carry it in a node (`swayMid`, `swayTip`: deformer effect in art pixels), let springs follow it (mid ~0.8 Hz; tips two stages ~0.6–0.8 Hz, low damping), then `lag = spring sway - 0.04 *` with hz 8 |
 | Left and right independent | give them different `hz`; no large free-running sines; only a small breeze that grows with motion (`flow` in Starlight Layered), different per strand |
 | Stretching curls | drive from velocities: `pitch.v`, `tilt.v`, `turn.v` |
 | Gesture | action signal → spring (hz 2–4) → deformer or shader signal |
@@ -402,7 +402,8 @@ Starlight Layered as reference (back to front):
 
 | z | layer | kind | parent | painted from | motion |
 |---|---|---|---|---|---|
-| -10 | hairL, hairR | 1 | skull | tails plate | wave chain, stretch; counter-rotate so they hang; root follows the head |
+| -10 | hairL, hairR | 1 | skull | tails plate | mid and tips follow head and body late (`sway*` springs), stretch; counter-rotate so they hang; root follows the head |
+| -9 | strandL, strandR | 1 | skull | drawn by `tools/deco_strands.py` | loose locks over the tails, lighter springs of their own |
 | -5 | curtain | 10 | skull | filled color | stays behind neck |
 | 0 | body | 2 | – | torso plate | lean, shoulders |
 | 1 | sleeves | 3 | body | bald plate minus torso | arms, hem, shrug |
@@ -604,7 +605,7 @@ Look at, over light, dark and green backgrounds:
 | Doubled eyebrow | the generated plate had its own brows: erase there too |
 | Drop shadow stays on the belly | shadow is part of the moving layer, not the body |
 | Ghost jewelry on the dress, lash tips on closed eyes | mask or kind branch too wide |
-| Tails swing together, hair jumps by itself | shared springs or free sines: separate `hz`, drive from head motion only, damping ≥0.45 |
+| Tails swing together, hair jumps by itself | shared springs or free sines: separate `hz`, different damping, follow head and body motion (only a small motion-scaled breeze) |
 | A slider barely does anything | idle sines are larger than the slider term, or two deformers cancel |
 | A button does nothing visible | spring too slow for the event, amplitude a few pixels, or built-in action without a matching package reaction |
 | Ribbons static during head turn | every part near the head needs its share of the turn |

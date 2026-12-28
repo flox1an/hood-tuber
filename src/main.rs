@@ -1,13 +1,14 @@
 mod models;
+#[cfg(target_os = "macos")]
 #[macro_use]
 extern crate objc;
 mod cli;
 mod config;
 mod engine;
 mod lighting;
-mod mac;
 mod obs;
 mod output;
+mod platform;
 mod ui;
 mod voice;
 use anyhow::{bail, Result};
@@ -174,7 +175,7 @@ fn main() -> Result<()> {
             "inputs": [],
             "scenes": [],
             "light": "",
-            "autostart": mac::startup_enabled(),
+            "autostart": platform::startup_enabled(),
             "models": initial_models,
             "sourceFeedback": ""
         })),
@@ -188,7 +189,7 @@ fn main() -> Result<()> {
         .build()?;
     let _enter = rt.enter();
     rt.spawn(obs::run(app.clone(), rx));
-    rt.spawn(mac::typing(app.clone()));
+    rt.spawn(platform::typing(app.clone()));
 
     println!("HoodTuber {}", env!("CARGO_PKG_VERSION"));
     println!("  Settings: {}", app.file.display());

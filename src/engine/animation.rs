@@ -106,7 +106,11 @@ impl AnimSettings {
             running: b("running"),
             typing,
             accepts_typing: true,
-            mic_active: !v["mic"].as_str().unwrap_or("").is_empty(),
+            mic_active: match v["audioSource"].as_str() {
+                Some("obs") => !v["mic"].as_str().unwrap_or("").is_empty(),
+                Some("mic") => true,
+                _ => false,
+            },
             head: f("head"),
             nod: f("nod"),
             eyes: f("eyes"),

@@ -4,27 +4,46 @@ version = "1.0.0"
 edition = "2021"
 
 [dependencies]
-anyhow="1"
-base64="0.22"
-bytemuck={version="1",features=["derive"]}
-eframe={version="0.31",features=["wgpu"]}
-futures-util="0.3"
-png="0.18"
-pollster="0.4"
-rfd="0.15"
-serde={version="1",features=["derive"]}
-serde_json="1"
-sha2="0.10"
-tokio={version="1",features=["rt-multi-thread","macros","time","sync","net","signal"]}
-tokio-tungstenite="0.28"
-security-framework="3"
-objc="0.2"
-plist="1"
+anyhow = "1"
+base64 = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
 cpal = "0.15"
+eframe = { version = "0.31", features = ["wgpu"] }
+futures-util = "0.3"
+png = "0.18"
+pollster = "0.4"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
+tokio-tungstenite = "0.28"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 foreign-types = "0.5"
+objc = "0.2"
+plist = "1"
+security-framework = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+uds_windows = "1.2"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D11on12",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security_Credentials",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
-strip=true
-opt-level=2
+strip = true
+opt-level = 2

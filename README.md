@@ -71,7 +71,7 @@ This builds a release binary, generates the app icon from `assets/icon.png`, ad-
 The Studio opens with a guided 5-step setup flow on first launch (and you can re-run it anytime via **Setup Guide**):
 
 1. **OBS Connection** — Enable **Tools → WebSocket Server Settings** in OBS (port `4455`, authentication on). Copy the password from **Show Connect Info** and connect. After connecting once, it is stored securely in your macOS Keychain.
-2. **Add Avatar Source** — In OBS, add **Sources → + → Syphon Client**, select **HoodTuber** and allow transparency. Keep the source named `Avatar` for tracking. The output is 1120 × 1120.
+2. **Add Avatar Source** — In OBS, add **Sources → + → Syphon Client**, select **HoodTuber** and allow transparency. Keep the source named `Avatar` for tracking. The default is 1120 × 1120. Under **Studio → App → Syphon resolution**, choose 2240 or 3360 pixels per side for closer shots. The change applies live to the preview, Syphon texture and snapshots. Check the source size in OBS after switching. The two higher settings render four and nine times as many pixels respectively. The OBS canvas and encoder settings stay unchanged.
 
 3. **Microphone Lip-Sync** — Pick the same OBS mixer input whose meter moves when you speak (e.g. `Mic/Aux`). Watch the live dB meter and tune the opening threshold (start at `-45 dB`; a 4 dB lower closing threshold prevents mouth chatter).
 4. **Ambient Lighting** — Pick the background source or scene behind the avatar. Put your backgrounds in a separate scene so the avatar never samples itself. Use **Inspect & Adjust Light Crop** to verify the 6 sampling patches and toggle automatic OBS position tracking.

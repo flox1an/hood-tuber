@@ -3,10 +3,11 @@ pub(crate) fn read_pixels(
     device: &Device,
     queue: &Queue,
 ) -> anyhow::Result<Vec<u8>> {
-    let stride = (OUTPUT_SIZE * 4).next_multiple_of(256);
+    let size = gpu.offscreen_tex.width();
+    let stride = (size * 4).next_multiple_of(256);
     let buf = device.create_buffer(&BufferDescriptor {
         label: None,
-        size: u64::from(stride * OUTPUT_SIZE),
+        size: u64::from(stride * size),
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -33,7 +34,7 @@ pub(crate) fn read_pixels(
     let data = buf.slice(..).get_mapped_range();
     let mut rgba = Vec::new();
     for row in data.chunks_exact(stride as usize) {
-        for c in row[..OUTPUT_SIZE as usize * 4].chunks_exact(4) {
+        for c in row[..size as usize * 4].chunks_exact(4) {
             rgba.extend([c[2], c[1], c[0], c[3]])
         }
     }
@@ -42,7 +43,7 @@ pub(crate) fn read_pixels(
 
 use super::{
     animation::{AnimSettings, AnimationEngine, Expression, Pose, TypingMode},
-    renderer::{AvatarGpuResources, AvatarUniforms, OUTPUT_SIZE},
+    renderer::{AvatarGpuResources, AvatarUniforms},
 };
 use anyhow::{ensure, Context, Result};
 use eframe::wgpu::*;
@@ -55,6 +56,8 @@ use std::{fs, path::Path};
 struct Job {
     #[serde(default = "fps")]
     fps: u32,
+    #[serde(default = "one", rename = "outputScale")]
+    output_scale: u32,
     steps: Vec<Step>,
 }
 fn fps() -> u32 {
@@ -81,16 +84,17 @@ struct Step {
     lights: [f32; 19],
 }
 
-pub(crate) fn write_png(path: &Path, rgba: &mut [u8]) -> Result<Value> {
+pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value> {
+    ensure!(rgba.len() == size as usize * size as usize * 4, "Invalid frame size");
     let mut visible = 0;
-    let mut bounds = [OUTPUT_SIZE, OUTPUT_SIZE, 0, 0];
+    let mut bounds = [size, size, 0, 0];
     for (i, c) in rgba.chunks_exact_mut(4).enumerate() {
         let a = c[3] as u32;
         if a == 0 {
             continue;
         }
         visible += 1;
-        let (x, y) = (i as u32 % OUTPUT_SIZE, i as u32 / OUTPUT_SIZE);
+        let (x, y) = (i as u32 % size, i as u32 / size);
         bounds = [
             bounds[0].min(x),
             bounds[1].min(y),
@@ -104,8 +108,8 @@ pub(crate) fn write_png(path: &Path, rgba: &mut [u8]) -> Result<Value> {
     }
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(fs::File::create(path)?),
-        OUTPUT_SIZE,
-        OUTPUT_SIZE,
+        size,
+        size,
     );
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header()?;
@@ -209,6 +213,9 @@ pub fn run(args: &[String]) -> Result<Value> {
         (20..=120).contains(&job.fps) && !job.steps.is_empty(),
         "Use 20–120 fps and at least one step"
     );
+    gpu.set_output_scale(&device, job.output_scale)?;
+    let size = gpu.offscreen_tex.width();
+    report["outputSize"] = size.into();
     let out = Path::new(&args[3]);
     fs::create_dir_all(out)?;
     let mut animation = AnimationEngine::default();
@@ -268,7 +275,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             }
             gpu.render_and_publish(&device, &queue, &u);
             let mut pixels = read_pixels(&gpu, &device, &queue)?;
-            let mut item = write_png(&out.join(format!("frame-{frame:06}.png")), &mut pixels)?;
+            let mut item = write_png(&out.join(format!("frame-{frame:06}.png")), &mut pixels, size)?;
             item["frame"] = frame.into();
             item["pose"] = json!(p);
             for n in &m.nodes {

@@ -1,6 +1,8 @@
 use crate::engine::animation::Pose;
 #[cfg(target_os = "macos")]
 use crate::output::{syphon::SyphonOutput, AvatarOutput};
+#[cfg(target_os = "windows")]
+use crate::output::{spout::SpoutOutput, AvatarOutput};
 use anyhow::{ensure, Result};
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu;
@@ -155,7 +157,7 @@ struct GpuLayer {
     pipeline: wgpu::RenderPipeline,
     art: wgpu::BindGroup,
     placement: Option<Placement>,
-    scissor: Option<[u32; 4]>,
+    bounds: Option<[f32; 4]>,
 }
 pub struct Scene {
     pub manifest: Arc<Manifest>,
@@ -241,11 +243,7 @@ impl Scene {
                 pipeline,
                 art,
                 placement,
-                scissor: l.bounds.map(|[x0, y0, x1, y1]| {
-                    let px = |v: f32| (v * OUTPUT_SIZE as f32).round() as u32;
-                    let (x, y) = (px(x0), px(y0));
-                    [x, y, px(x1) - x, px(y1) - y]
-                }),
+                bounds: l.bounds,
             });
         }
         Ok(Self {
@@ -260,7 +258,7 @@ impl Scene {
 
 pub const OUTPUT_SIZE: u32 = 1120;
 
-/// GPU resources for single-pass rendering into the shared 1120x1120 offscreen texture.
+/// GPU resources for single-pass rendering into the shared offscreen texture.
 /// The same rendered texture is both published to Syphon AND displayed directly in egui.
 pub struct AvatarGpuResources {
     pub scene: Scene,
@@ -271,6 +269,8 @@ pub struct AvatarGpuResources {
     pub sampler: wgpu::Sampler,
     #[cfg(target_os = "macos")]
     pub syphon: SyphonOutput,
+    #[cfg(target_os = "windows")]
+    pub spout: SpoutOutput,
     publish: bool,
 }
 
@@ -316,12 +316,54 @@ impl AvatarGpuResources {
             ],
         });
 
+        let (offscreen_tex, offscreen_view, preview_view) = Self::target(device, OUTPUT_SIZE);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("avatar_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
+        let scene = Scene::load(device, queue, dir, &bind_group_layout, &sampler)?;
+        #[cfg(target_os = "macos")]
+        let mut syphon = SyphonOutput::new("HoodTuber");
+        #[cfg(target_os = "macos")]
+        if publish {
+            let _ = syphon.init(device);
+        }
+        #[cfg(target_os = "windows")]
+        let mut spout = SpoutOutput::new("HoodTuber");
+        #[cfg(target_os = "windows")]
+        if publish {
+            let _ = spout.init(device);
+        }
+
+        Ok(Self {
+            publish,
+            scene,
+            offscreen_tex,
+            offscreen_view,
+            preview_view,
+            bind_group_layout,
+            sampler,
+
+            #[cfg(target_os = "macos")]
+            syphon,
+            #[cfg(target_os = "windows")]
+            spout,
+        })
+    }
+
+    fn target(device: &wgpu::Device, size: u32) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
         let offscreen_format = wgpu::TextureFormat::Bgra8Unorm;
         let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("avatar_syphon_target"),
             size: wgpu::Extent3d {
-                width: OUTPUT_SIZE,
-                height: OUTPUT_SIZE,
+                width: size,
+                height: size,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -340,36 +382,18 @@ impl AvatarGpuResources {
             ..Default::default()
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("avatar_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
+        (offscreen_tex, offscreen_view, preview_view)
+    }
 
-        let scene = Scene::load(device, queue, dir, &bind_group_layout, &sampler)?;
-        #[cfg(target_os = "macos")]
-        let mut syphon = SyphonOutput::new("HoodTuber");
-        #[cfg(target_os = "macos")]
-        if publish {
-            let _ = syphon.init(device);
+    /// Keep the scene, simulation and Syphon server alive when the output changes.
+    pub fn set_output_scale(&mut self, device: &wgpu::Device, scale: u32) -> Result<()> {
+        ensure!((1..=3).contains(&scale), "outputScale must be 1, 2 or 3");
+        let size = OUTPUT_SIZE * scale;
+        ensure!(size <= device.limits().max_texture_dimension_2d, "Output exceeds GPU limits");
+        if self.offscreen_tex.width() != size {
+            (self.offscreen_tex, self.offscreen_view, self.preview_view) = Self::target(device, size);
         }
-
-        Ok(Self {
-            publish,
-            scene,
-            offscreen_tex,
-            offscreen_view,
-            preview_view,
-            bind_group_layout,
-            sampler,
-
-            #[cfg(target_os = "macos")]
-            syphon,
-        })
+        Ok(())
     }
 
     pub fn has_syphon_clients(&self) -> bool {
@@ -377,7 +401,11 @@ impl AvatarGpuResources {
         {
             self.syphon.has_clients()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            self.spout.has_clients()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             false
         }
@@ -431,8 +459,10 @@ impl AvatarGpuResources {
                     0,
                     bytemuck::bytes_of(uniforms),
                 );
-                let [x, y, w, h] = layer.scissor.unwrap_or([0, 0, OUTPUT_SIZE, OUTPUT_SIZE]);
-                rpass.set_scissor_rect(x, y, w, h);
+                let size = self.offscreen_tex.width() as f32;
+                let [x, y, right, bottom] = layer.bounds.unwrap_or([0., 0., 1., 1.])
+                    .map(|v| (v * size).round() as u32);
+                rpass.set_scissor_rect(x, y, right - x, bottom - y);
                 rpass.draw(0..3, 0..1);
             }
         }
@@ -441,6 +471,12 @@ impl AvatarGpuResources {
         {
             if self.publish {
                 let _ = self.syphon.publish(device, queue, &self.offscreen_tex);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if self.publish {
+                let _ = self.spout.publish(device, queue, &self.offscreen_tex);
             }
         }
     }

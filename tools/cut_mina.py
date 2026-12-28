@@ -50,17 +50,58 @@ def soft_ellipse(cx, cy, rx, ry, soft):
     return 1 - smooth(1 - soft, 1 + soft, d)
 
 
-def approved(bare):
-    """Eyes, nose and lips pixel for pixel from the approved face, on the bare head."""
+def face_layers(skull):
+    """Use a clean skin base for all three eye states, keeping the approved lips."""
+    face = skull.copy()
+    rgb = face[..., :3]
     ref = np.asarray(Image.open(OUT / "plates" / "approved.png").convert("RGB")
                      .resize((SIZE, SIZE), Image.LANCZOS), np.float32) / 255
-    out = bare.copy()
-    for x, y, rx, ry in ((572, 270, 52, 25), (681, 270, 52, 25), (627, 345, 37, 19), (627, 315, 17, 17)):
-        inner = soft_ellipse(x, y, rx, ry, 0.16)
-        ring = (soft_ellipse(x, y, rx + 6, ry + 5, 0.02) > 0.5) & (inner < 0.01) & (ref[..., 0] > 0.8) & (bare[..., 0] > 0.8)
-        shift = np.median(bare[..., :3][ring] - ref[ring], axis=0)
-        out[..., :3] = out[..., :3] * (1 - inner[..., None]) + np.clip(ref + shift, 0, 1) * inner[..., None]
-    return out
+    lips = soft_ellipse(627, 345, 37, 19, 0.16)
+    ring = (soft_ellipse(627, 345, 43, 24, 0.02) > 0.5) & (lips < 0.01) & (ref[..., 0] > 0.8) & (rgb[..., 0] > 0.8)
+    shift = np.median(rgb[ring] - ref[ring], axis=0)
+    rgb += lips[..., None] * (np.clip(ref + shift, 0, 1) - rgb)
+
+    # Follow the cheek outline when interpolating past the long old wings.
+    for y in range(238, 299):
+        t = (y-238)/61
+        x = np.arange(518, 734)
+        lower = np.rint(626 + (x-626)*0.78).astype(int)
+        skin = rgb[238,x]*(1-t) + rgb[299,lower]*t
+        fade = smooth(238,246,y)*(1-smooth(285,299,y))
+        w = fade*(1-smooth(99,106,np.abs(x-626)-(y-265)*-0.31))
+        rgb[y,x] += w[:,None]*(skin-rgb[y,x])
+
+    nose = Image.open(OUT / "plates/soft_nose.png").convert("RGB")
+    nose = np.asarray(nose.resize((34,36), Image.LANCZOS),np.float32)/255
+    nose_skin = np.median(nose[:, :3], axis=(0,1))
+    region = np.s_[295:331,610:644]
+    base = rgb[region]
+    clean = 0.5*(rgb[295:331,599:600]+rgb[295:331,654:655])
+    base += soft_ellipse(627,313,15,17,0.22)[region][...,None]*(clean+nose-nose_skin-base)
+
+    # Overhead key light: keep the tip bright and cast a short warm shadow below.
+    shadow = np.exp(-((XX[region]-626.5)/7.6)**2 - ((YY[region]-318)/3.7)**2)
+    base -= shadow[...,None]*np.array([0.041,0.089,0.077],np.float32)
+
+    clean = rgb.copy()
+    # New frontal eye sheet. Register both iris centres at the same scale,
+    # leaving out the separate crease above the lids. Keep the two highlights
+    # in the same lighting direction without mirroring any part of the iris.
+    sheet = Image.open(OUT / "plates/soft_eye.png").convert("RGB")
+    for x, origin in ((576,414),(676,1122)):
+        eye = sheet.crop((origin-360,352,origin+360,688)).resize((96,45), Image.LANCZOS)
+        eye = np.asarray(eye,np.float32)/255
+        region = np.s_[249:294,x-48:x+48]
+        target = rgb[region]
+        peach = np.median(eye[-2:],axis=(0,1))
+        # Match only the background, retaining the whites and fine lashes.
+        ink = smooth(0.008,0.11,np.max(np.abs(eye-peach),axis=2))
+        # The outer ends of the high crease dip into the crop.
+        row,col = np.mgrid[:45,:96]
+        ink *= row >= 2 + np.maximum(0, (np.abs(col-47.5)-18)*0.22)
+        target += ink[...,None]*(eye-target)
+
+    return face, [lids_layer(name, clean) for name in ("half", "closed")]
 
 
 def cool_eyes(part, iris=17):
@@ -71,7 +112,7 @@ def cool_eyes(part, iris=17):
     zone = np.clip(soft_ellipse(570, 266, 62, 36, 0.3) + soft_ellipse(683, 266, 62, 36, 0.3), 0, 1)
     if iris:
         low = 271 if iris > 14 else 276
-        zone = zone * (1 - np.clip(soft_ellipse(575, low, iris, iris, 0.15) + soft_ellipse(677, low, iris, iris, 0.15), 0, 1))
+        zone = zone * (1 - np.clip(soft_ellipse(576, low, iris, iris, 0.15) + soft_ellipse(677, low, iris, iris, 0.15), 0, 1))
     lum = (rgb @ luma)[..., None]
     # Tinted skin goes back towards the plain skin tone of the same brightness.
     skin = np.array((0.996, 0.882, 0.824), np.float32)
@@ -113,19 +154,38 @@ def brows_layer(bare):
     return rgba(np.clip(color, 0, 1), np.clip(a * 1.15, 0, 1))
 
 
-def lids_layer(name, bare):
-    """Painted eyelids from a blink plate, only around the eyes, matched to the head's skin."""
+def lids_layer(name, skin):
+    """Shorten the outer wings and keep baked-in hair above the lid off the rig."""
     rgb, _ = plate(name)
-    eyes = [(574, 267), (678, 267)]
-    out = rgb.copy()
+    out = skin.copy()
     mask = np.zeros_like(XX)
-    for x, y in eyes:
-        inner = soft_ellipse(x, y, 50, 28, 0.14)
-        ring = (soft_ellipse(x, y, 59, 35, 0.02) > 0.5) & (inner < 0.01) & (rgb[..., 0] > 0.75) & (bare[..., 0] > 0.75)
-        shift = np.median(bare[ring] - rgb[ring], axis=0)
-        out = np.where((np.abs(XX - x) < 52)[..., None], np.clip(rgb + shift, 0, 1), out)
-        mask = np.maximum(mask, inner)
-    return rgba(out, mask)
+    for x, sign in ((576,-1),(676,1)):
+        mask = np.maximum(mask,soft_ellipse(x+sign*3,271,48,31,0.1))
+        area = np.s_[245:302,x-44:x+45]
+        dx = sign*(XX[area]-x)
+        y = YY[area]
+        u = x + sign*(dx*1.12 + smooth(8,41,dx)*4)
+        v = y - 4*smooth(8,41,dx)
+        ix, iy = u.astype(int), v.astype(int)
+        a,b = (u-ix)[...,None], (v-iy)[...,None]
+        sample = ((1-a)*rgb[iy,ix]+a*rgb[iy,ix+1])*(1-b) + ((1-a)*rgb[iy+1,ix]+a*rgb[iy+1,ix+1])*b
+        w = smooth(255,266,v)*(1-smooth(287,295,v))*smooth(-35,-29,dx)*(1-smooth(39,42,dx))
+        # Clip along the lash, before the temple hair on the source plates.
+        if name == "half":
+            w *= 1-smooth(24,30,dx)*smooth(31,40,dx+1.6*np.abs(v-268))
+        else:
+            w *= 1-smooth(37,39,dx+0.65*np.maximum(v-272,0)+0.6*np.maximum(272-v,0))
+        out[area] += w[...,None]*(sample-out[area])
+    if name == "half":
+        # Match the separate blink plate to the muted brown open irises.
+        for cx in (576, 676):
+            area = np.s_[271:284,cx-15:cx+15]
+            iris = out[area]
+            weight = soft_ellipse(cx, 272, 13, 11, 0.12)[area]
+            weight *= smooth(0.10, 0.26, iris[...,0]-iris[...,1])
+            luma = iris @ np.array([0.2126,0.7152,0.0722],np.float32)
+            iris += weight[...,None]*(0.83*(0.66*iris+0.34*luma[...,None])-iris)
+    return cool_eyes(rgba(out, mask), 13 if name=="half" else 0)
 
 
 def hoop(cx, cy, rx, ry):
@@ -154,6 +214,18 @@ def chain(x, y0, links=3, step=4.3):
     d.ellipse(box(x, y0, 2.6, 2.6), fill=(222, 222, 230, 255))
     d.ellipse(box(x - 0.8, y0 - 0.8, 1.0, 1.0), fill=(255, 255, 255, 255))
     return np.asarray(big.resize((SIZE, SIZE), Image.LANCZOS), np.float32) / 255
+
+
+def match_collar(torso):
+    """Blend the standing collar into the original top along its curved seam."""
+    rgb = torso[..., :3]
+    distance = np.abs(XX - AXIS)
+    seam = 466 - 0.0013 * distance**2
+    panel = (1 - smooth(seam - 5, seam + 8, YY)) * (1 - smooth(94, 122, distance))
+    # Protect the neck, piping and knotted closure. The chain is a separate layer.
+    value = rgb.max(axis=2) * 255
+    cloth = smooth(12, 34, value) * (1 - smooth(48, 69, value))
+    rgb += (panel * cloth)[..., None] * np.array([16, 14, 12], np.float32) / 255
 
 
 def main():
@@ -394,16 +466,21 @@ def main():
     for part in (arm_l, arm_r, sleeve_l, sleeve_r):
         part[..., 3] *= 1 - blur(np.maximum(inward, morph(seen, 1)), 0.7)
 
+    match_collar(torso)
+
+    face, (half, closed) = face_layers(skull)
     layers = [("hair_l", left), ("hair_r", right), ("hair_mid", mid), ("jacket_back", jacket_back),
               ("hips", hips), ("hand_l", hands[0]), ("hand_r", hands[1]), ("arm_l", arm_l), ("arm_r", arm_r),
-              ("torso", torso), ("sleeve_l", sleeve_l), ("sleeve_r", sleeve_r), ("skull", cool_eyes(approved(skull))), ("cap", cap),
+              ("torso", torso), ("sleeve_l", sleeve_l), ("sleeve_r", sleeve_r), ("skull", face), ("cap", cap),
               ("hair_shadow", hair_shadow(np.maximum(cap[..., 3], strand[..., 3]), skull[..., 3])),
-              ("lids_half", cool_eyes(lids_layer("half", approved(skull)[..., :3]), 13)), ("lids_closed", cool_eyes(lids_layer("closed", approved(skull)[..., :3]), 0)),
+              ("lids_half", half), ("lids_closed", closed),
               ("brows", brows_layer(bald_rgb)), ("strand", strand), ("earrings", earrings), ("pendant", pendant)]
     cut = {}
     for name, data in layers:
         cut[name], _ = despeckle(data, 150 if name.startswith("hair") else 30)
         save(OUT / f"{name}.png", cut[name])
+    from mina_portrait import pack
+    pack(OUT, cut)
     # The composite is the face at rest: no lids, and brows and shadow below the fringe.
     order = [name for name, _ in layers if not name.startswith("lids_") and name not in ("brows", "hair_shadow")]
     order[order.index("cap"):order.index("cap")] = ["brows", "hair_shadow"]
@@ -424,6 +501,10 @@ def bounds(margin=110):
     data = json.loads(path.read_text())
     for part in data["layers"]:
         ys, xs = np.nonzero(load(OUT / part["image"])[..., 3] > 0.01)
+        if part["image"].endswith("_hd.png"):
+            span = part["params"][2]
+            xs = 627 + (xs / SIZE - 0.5) * span
+            ys = 246 + (ys / SIZE - 0.5) * span
         uv = lambda v, c: round(float(np.clip((v - c) / 1400 + 0.5, 0, 1)), 4)
         bottom = 1.0 if ys.max() > 1240 else uv(ys.max() + margin, CY)
         part["bounds"] = [uv(xs.min() - margin, 627), uv(ys.min() - margin, CY),

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HoodTuber Docs — Offline Setup Guides</title>
+  <meta name="description" content="Offline setup guides for HoodTuber on macOS, Windows, and Linux." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="menu-toggle" class="icon-btn mobile-only" aria-label="Toggle menu">☰</button>
+      <a class="brand" href="#overview">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>HoodTuber</span>
+        <span class="brand-tag">Docs</span>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <div class="os-global-switch" role="group" aria-label="Select operating system">
+        <button type="button" class="os-btn" data-os="macos">macOS</button>
+        <button type="button" class="os-btn" data-os="windows">Windows</button>
+        <button type="button" class="os-btn" data-os="linux">Linux</button>
+      </div>
+      <input id="search-input" class="search" type="search" placeholder="Search guides…" aria-label="Search guides" />
+      <button id="theme-toggle" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">◐</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Navigation">
+      <div class="nav-group">
+        <div class="nav-title">Getting Started</div>
+        <a href="#overview" class="nav-link" data-page="overview">
+          <span>Overview &amp; Audio Modes</span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-title">Setup Guides</div>
+        <a href="#macos" class="nav-link" data-page="macos">
+          <span>macOS</span>
+          <span class="pill pill-ok">Active</span>
+        </a>
+        <a href="#windows" class="nav-link" data-page="windows">
+          <span>Windows</span>
+          <span class="pill pill-ok">Active</span>
+        </a>
+        <a href="#linux" class="nav-link" data-page="linux">
+          <span>Linux</span>
+          <span class="pill pill-ok">Active</span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-title">Explore</div>
+        <a href="#models" class="nav-link" data-page="models">
+          <span>Models &amp; Gallery</span>
+        </a>
+        <a href="#create-with-ai" class="nav-link" data-page="create-with-ai">
+          <span>Create with AI</span>
+        </a>
+        <a href="#roadmap" class="nav-link" data-page="roadmap">
+          <span>Comparison &amp; Roadmap</span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-title">Offline Markdown</div>
+        <a href="setup/overview.md" class="nav-link external">overview.md</a>
+        <a href="setup/macos.md" class="nav-link external">macos.md</a>
+        <a href="setup/windows.md" class="nav-link external">windows.md</a>
+        <a href="setup/linux.md" class="nav-link external">linux.md</a>
+        <a href="setup/models.md" class="nav-link external">models.md</a>
+        <a href="setup/create-with-ai.md" class="nav-link external">create-with-ai.md</a>
+        <a href="setup/roadmap.md" class="nav-link external">roadmap.md</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="platform-cards" class="platform-cards"></div>
+      <div id="search-results" class="search-results" hidden></div>
+      <article id="doc-article" class="article"></article>
+      <footer class="footer">
+        <span>HoodTuber Documentation · works offline &amp; can be hosted separately.</span>
+        <span id="footer-file"></span>
+      </footer>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="nav-title">On This Page</div>
+      <nav id="toc-list"></nav>
+    </aside>
+  </div>
+
+  <script src="content.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

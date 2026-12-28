@@ -47,6 +47,8 @@ pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(8);
 pub const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
 
 pub fn apply_theme(ctx: &egui::Context) {
+    load_system_fonts(ctx);
+
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = WINDOW_BG;
     visuals.panel_fill = CONTENT_PANEL_BG;
@@ -91,4 +93,144 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.window_margin = Margin::same(16);
     style.spacing.slider_width = 160.0;
     ctx.set_style(style);
+}
+
+/// Loads native system UI + symbol fallback fonts so Unicode characters
+/// (arrows, checkmarks, typographic dashes, geometric markers, etc.) never
+/// render as missing-glyph tofu boxes.
+fn load_system_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut added_any = false;
+
+    let mut try_add = |name: &str, path: &str, family: egui::FontFamily, prepend: bool| {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            let list = fonts.families.entry(family).or_default();
+            if prepend {
+                list.insert(0, name.to_owned());
+            } else {
+                list.push(name.to_owned());
+            }
+            added_any = true;
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        try_add(
+            "sf_pro",
+            "/System/Library/Fonts/SFNS.ttf",
+            egui::FontFamily::Proportional,
+            true,
+        );
+        try_add(
+            "sf_mono",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            egui::FontFamily::Monospace,
+            true,
+        );
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
+            let name = "apple_symbols".to_owned();
+            fonts
+                .font_data
+                .insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push(name.clone());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push(name);
+            added_any = true;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        try_add(
+            "segoe_ui",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            egui::FontFamily::Proportional,
+            true,
+        );
+        try_add(
+            "consolas",
+            r"C:\Windows\Fonts\consola.ttf",
+            egui::FontFamily::Monospace,
+            true,
+        );
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+            let name = "segoe_symbols".to_owned();
+            fonts
+                .font_data
+                .insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push(name.clone());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push(name);
+            added_any = true;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for path in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        ] {
+            if std::path::Path::new(path).is_file() {
+                try_add("dejavu_sans", path, egui::FontFamily::Proportional, true);
+                break;
+            }
+        }
+        for path in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        ] {
+            if std::path::Path::new(path).is_file() {
+                try_add("dejavu_mono", path, egui::FontFamily::Monospace, true);
+                break;
+            }
+        }
+    }
+
+    if added_any {
+        ctx.set_fonts(fonts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_fonts_cover_ui_symbols() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts(|f| {
+                let font = egui::FontId::proportional(14.0);
+                for ch in ['▾', '▴', '✓', '→', '←', '—', '–', '−', '…', '·', '±', '°', '×'] {
+                    assert!(
+                        f.has_glyph(&font, ch),
+                        "Missing glyph for {ch:?} (U+{:04X})",
+                        ch as u32
+                    );
+                }
+            });
+        });
+    }
 }

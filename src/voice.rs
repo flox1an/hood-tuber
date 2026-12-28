@@ -194,7 +194,8 @@ pub fn spawn(shared: Shared, voice: Arc<Voice>) {
         let mut retry: Option<Instant> = None;
         loop {
             let cfg = shared.get();
-            let wanted = (cfg["mouthShapes"] == true && cfg["voiceEnabled"] == true)
+            let wanted = (cfg["audioSource"] == "mic"
+                || (cfg["audioSource"] == "obs" && cfg["mouthShapes"] == true))
                 .then(|| cfg["micDevice"].as_str().unwrap_or("").to_owned());
             if listed.elapsed() > Duration::from_secs(5) {
                 *voice.devices.lock().unwrap() = list();

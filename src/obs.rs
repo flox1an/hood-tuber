@@ -1,6 +1,6 @@
 use crate::{
     lighting::{geometry, num, sample_into},
-    mac, Action, Shared,
+    platform, Action, Shared,
 };
 use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -73,11 +73,11 @@ pub async fn run(app: Shared, rx: mpsc::UnboundedReceiver<Action>) {
         let mut key = match action {
             Action::Connect(k) => k,
             Action::Forget => {
-                if mac::forget().is_ok() {
+                if platform::forget().is_ok() {
                     let _ = app.patch(json!({"saved":false}), true);
                     app.report(json!({"keyError":""}))
                 } else {
-                    app.report(json!({"keyError":"Could not update macOS Keychain."}))
+                    app.report(json!({"keyError": format!("Could not update {}.", platform::keychain_name())}))
                 }
                 continue;
             }
@@ -87,10 +87,10 @@ pub async fn run(app: Shared, rx: mpsc::UnboundedReceiver<Action>) {
         let mut remember = !key.is_empty() || !saved;
         app.report(json!({"keyError":"","message":"Connecting to OBS…"}));
         if saved && key.is_empty() {
-            if let Ok(Ok(pass)) = tokio::task::spawn_blocking(mac::read).await {
+            if let Ok(Ok(pass)) = tokio::task::spawn_blocking(platform::read).await {
                 key = pass
             } else {
-                app.report(json!({"message":"OBS disconnected","keyError":"Keychain is locked. Allow access or enter the password manually."}));
+                app.report(json!({"message":"OBS disconnected","keyError": format!("{} is locked or unavailable. Allow access or enter the password manually.", platform::keychain_name())}));
                 continue;
             }
         }
@@ -118,6 +118,14 @@ pub async fn run(app: Shared, rx: mpsc::UnboundedReceiver<Action>) {
         }
     }
 }
+fn obs_mic_name<'a>(s: &'a Value) -> &'a str {
+    if s["audioSource"] == "obs" {
+        text(s, "mic")
+    } else {
+        ""
+    }
+}
+
 #[derive(Default)]
 struct Mic {
     muted: Option<bool>,
@@ -127,7 +135,7 @@ struct Mic {
 }
 impl Mic {
     fn voice(&mut self, a: &Shared, s: &Value, db: f64, reason: &str) {
-        let active = s["voiceEnabled"] == true;
+        let active = !obs_mic_name(s).is_empty();
         self.open = active
             && self.muted == Some(false)
             && db > num(s, "gate") - if self.open { 4. } else { 0. };
@@ -136,7 +144,7 @@ impl Mic {
         } else {
             0.
         };
-        let meter = json!({"db":db,"muted":self.muted,"reason":if active{reason}else{"Voice lip-sync paused"}});
+        let meter = json!({"db":db,"muted":self.muted,"reason":if active{reason}else{"OBS lip-sync off"}});
         a.status.lock().unwrap()["meter"] = meter.clone();
         a.send("meter", meter);
         a.send("mouth", json!([val]));
@@ -156,10 +164,11 @@ impl Mic {
         )
     }
     fn event(&mut self, a: &Shared, s: &Value, kind: &str, d: &Value) {
-        if s["mic"] == "" {
+        let target = obs_mic_name(s);
+        if target.is_empty() {
             return;
         }
-        if kind == "InputMuteStateChanged" && d["inputName"] == s["mic"] {
+        if kind == "InputMuteStateChanged" && d["inputName"] == target {
             self.version += 1;
             self.mute(a, s, d["inputMuted"].as_bool())
         }
@@ -168,7 +177,7 @@ impl Mic {
         }
         let Some(input) = d["inputs"]
             .as_array()
-            .and_then(|v| v.iter().find(|i| i["inputName"] == s["mic"]))
+            .and_then(|v| v.iter().find(|i| i["inputName"] == target))
         else {
             return;
         };
@@ -199,7 +208,13 @@ fn placement(items: &Value, s: &Value, scene: &str) -> Value {
         .filter(|i| {
             matches!(
                 i["inputKind"].as_str(),
-                Some("syphon-input")
+                Some(
+                    "syphon-input"
+                        | "spout_capture"
+                        | "vkcapture"
+                        | "xcomposite_input"
+                        | "pipewire-window-capture-source"
+                )
             )
         })
         .collect();
@@ -235,7 +250,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
     let mut request: Option<Instant> = None;
     let mut geometry = Value::Null;
     let mut seq = 0;
-    let mut subscribe = s["mic"] != "";
+    let mut subscribe = !obs_mic_name(&s).is_empty();
     let mut last_ping = start;
     let mut last_msg = start;
     let mut decode_buf = Vec::new();
@@ -250,7 +265,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
             if let Some(last_mic) = mic.last {
                 next = next.min(last_mic + ms(320));
             }
-            if input != text(&s, "mic") || source != light_source(&s, a) {
+            if input != obs_mic_name(&s) || source != light_source(&s, a) {
                 next = now;
             } else if !source.is_empty() {
                 next = next.min(locate);
@@ -271,8 +286,8 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
           ensure!(last_msg.elapsed()<ms(16000)&& (ready||start.elapsed()<ms(8000)),"OBS timeout");
           if !ready{continue}
           if last_ping.elapsed()>=ms(5000){ws.send(Message::Ping(Default::default())).await?;last_ping=now}
-          if input!=text(&s,"mic"){
-           input=text(&s,"mic").to_owned();mic.version+=1;mic.last=None;mic.muted=None;
+          if input!=obs_mic_name(&s){
+           input=obs_mic_name(&s).to_owned();mic.version+=1;mic.last=None;mic.muted=None;
            mic.voice(a,&s,-80.,"Checking microphone…");
            if subscribe==input.is_empty(){
             subscribe = !input.is_empty();
@@ -323,8 +338,8 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
             a.report(json!({"connected":true,"message":"OBS connected"}));
             if *remember{
              *remember=false;
-             let saved=!key.is_empty()&&mac::save(key).is_ok();
-             if !saved&&!key.is_empty(){a.report(json!({"keyError":"Keychain unavailable · password kept for this session only"}))}
+             let saved=!key.is_empty()&&platform::save(key).is_ok();
+             if !saved&&!key.is_empty(){a.report(json!({"keyError":format!("{} unavailable · password kept for this session only", platform::keychain_name())}))}
              a.patch(json!({"enabled":true,"saved":saved}),true)?;
             }else if s["enabled"]!=true{a.patch(json!({"enabled":true}),true)?}
             list(&mut ws).await?;
@@ -350,13 +365,32 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               if scene.is_empty(){
                a.report(json!({"sourceFeedback":"No active OBS program scene found."}));
               }else{
-               let uuid=a.status.lock().unwrap()["syphonUuid"].as_str().unwrap_or("").to_owned();
-               let mut settings=json!({"allow_transparency":true});
-               if !uuid.is_empty(){settings["uuid"]=json!(uuid)}
+               #[cfg(target_os = "macos")]
+               let (input_kind, settings) = {
+                let uuid=a.status.lock().unwrap()["syphonUuid"].as_str().unwrap_or("").to_owned();
+                let mut settings=json!({"allow_transparency":true});
+                if !uuid.is_empty(){settings["uuid"]=json!(uuid)}
+                ("syphon-input", settings)
+               };
+               #[cfg(target_os = "windows")]
+               let (input_kind, settings) = (
+                "spout_capture",
+                json!({"spout_sender":"HoodTuber","composite_mode":0}),
+               );
+               #[cfg(target_os = "linux")]
+               let (input_kind, settings) = if text(&s, "linuxOutput") == "vkcapture" {
+                ("vkcapture", json!({"allow_transparency":true}))
+               } else if platform::is_wayland() {
+                ("pipewire-window-capture-source", json!({}))
+               } else {
+                ("xcomposite_input", json!({"capture_window":"HoodTuber Output"}))
+               };
+               #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+               let (input_kind, settings) = ("xcomposite_input", json!({}));
                ask(&mut ws,"CreateInput","create_avatar",json!({
                 "sceneName":scene,
                 "inputName":source_name,
-                "inputKind":"syphon-input",
+                "inputKind":input_kind,
                 "inputSettings":settings,
                 "sceneItemEnabled":true
                })).await?;
@@ -368,7 +402,7 @@ async fn session(a: &Shared, key: &str, remember: &mut bool) -> Result<()> {
               let name=text(&s,"avatarName");
               let source_name=if name.is_empty(){"Avatar"}else{name};
               if ok{
-               a.report(json!({"sourceFeedback":format!("Created Syphon source \"{source_name}\" in scene \"{scene}\" (transparency enabled).")}));
+               a.report(json!({"sourceFeedback":format!("Created {} source \"{source_name}\" in scene \"{scene}\" (transparency enabled).", platform::output_name())}));
                list(&mut ws).await?;
                if !scene.is_empty(){ask(&mut ws,"GetSceneItemList","items",json!({"sceneName":scene})).await?}
               }else if rs["code"].as_i64()==Some(601){

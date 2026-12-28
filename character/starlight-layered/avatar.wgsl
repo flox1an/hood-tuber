@@ -19,6 +19,7 @@ var<push_constant> u: Uniforms;
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) screen_y: f32,
 };
 
 @vertex
@@ -28,6 +29,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let a = vec2<f32>(x, y);
     var out: VsOut;
     out.uv = vec2<f32>(a.x, 1.0 - a.y);
+    out.screen_y = out.uv.y;
     out.pos = vec4<f32>(2.0 * a - 1.0, 0.0, 1.0);
     return out;
 }
@@ -120,8 +122,8 @@ fn posture_shift(q: vec2<f32>, neck_x: f32, head: f32, breath: f32) -> vec2<f32>
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // Cut by screen row (the picture is 1120 px): a layer's uv turns with the layer.
-    if in.pos.y > ((FLOOR-627.0)/1400.0+0.5)*1120.0 {
+    // Screen coordinates stay level when the layer UV rotates.
+    if in.screen_y > (FLOOR-627.0)/1400.0+0.5 {
         return vec4<f32>(0.0);
     }
     return shade(in);

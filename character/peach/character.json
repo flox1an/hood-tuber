@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "name": "Peach",
+  "description": "A quiet blonde in a pink hoodie and matching sneakers, sitting cross-legged.",
+  "icon": "icon.png",
+  "keyboard": true,
+  "ambient": true,
+  "armLabel": "Sleeves",
+  "breathLabel": "Breathing",
+  "neck": [627, 550],
+  "face": {
+    "eyes": {"left": [544.34, 413.93], "right": [701.10, 387.60], "width": 44},
+    "mouth": {"at": [633.14, 490.77], "width": 12.25, "curve": -4.7},
+    "skin": "#f9dfd3"
+  },
+  "actions": [
+    {"label": "Wink", "action": "Wink"},
+    {"label": "Nod yes", "action": "NodYes"},
+    {"label": "Look at camera", "action": "LookAtCamera"}
+  ],
+  "controls": [
+    {"id": "tilt", "label": "Head tilt", "min": 0, "max": 1.4, "default": 1},
+    {"id": "sway", "label": "Body sway", "min": 0, "max": 2, "default": 1},
+    {"id": "cuffs", "label": "Sleeve travel", "min": 0, "max": 1.7, "default": 1},
+    {"id": "speech", "label": "Mouth opening", "min": 0.4, "max": 1.4, "default": 1},
+    {"id": "shadow", "label": "Shadow opacity", "min": 0, "max": 0.5, "default": 0.2}
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "image": "avatar.png",
+      "shader": "avatar.wgsl",
+      "signals": ["sway", "legRock", "hoodieMorph"]
+    }
+  ],
+  "nodes": [
+    {"id": "idleGain", "input": "1 contact 0.75 * - ctl.sway *", "hz": 0},
+    {"id": "sway", "input": "time 0.85 * sin 0.62 * time 0.37 * 1.4 + sin 0.38 * + idleGain * head 0.28 * ctl.sway * +", "hz": 0.95, "damping": 0.95, "paused": "head 0.28 * ctl.sway *"},
+    {"id": "legRock", "input": "sway 0.55 * time 0.52 * 1.1 + sin 0.45 * idleGain * +", "hz": 0.85, "damping": 0.96, "paused": "sway 0.55 *"},
+    {"id": "hoodieMorph", "input": "sway 0.5 * time 1.12 * 2.1 + sin 0.5 * idleGain * + arms 0.35 * +", "hz": 1.35, "damping": 0.82, "paused": "arms 0.35 *"},
+    {"id": "lift", "input": "breath 7 * nod 4 * -", "hz": 2.4, "damping": 0.8, "paused": "breath 7 *"},
+    {"id": "cuffL", "input": "left 0.9 * arms 0.48 * + breath 0.12 * +", "hz": 4.1, "damping": 0.62, "paused": "arms"},
+    {"id": "cuffR", "input": "right 0.9 * arms 0.48 * + breath 0.12 * +", "hz": 3.8, "damping": 0.67, "paused": "arms"}
+  ],
+  "outputs": ["head ctl.tilt *", "yaw sway 0.08 * +", "wink", "form", "lift", "cuffL ctl.cuffs *", "cuffR ctl.cuffs *", "ctl.speech", "ctl.shadow"]
+}

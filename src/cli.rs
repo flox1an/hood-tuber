@@ -2,10 +2,13 @@
 use crate::{config, engine::offline, models};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use uds_windows::UnixStream;
 use std::{
     fs,
     io::{BufRead, BufReader, ErrorKind, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::Duration,
 };

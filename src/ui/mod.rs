@@ -1,6 +1,5 @@
 mod crop;
 mod editor;
-#[cfg(target_os = "macos")]
 mod hotkeys;
 mod loader;
 mod thumbnails;
@@ -13,9 +12,9 @@ use crate::{
     engine::{
         animation::{AnimSettings, AnimationEngine, Expression, LiveAction},
         package::Manifest,
-        renderer::{AvatarGpuResources, AvatarUniforms, RigParams},
+        renderer::{AvatarGpuResources, AvatarUniforms, RigParams, OUTPUT_SIZE},
     },
-    mac, models,
+    models, platform,
     ui::widgets::{BadgeTone, ButtonVariant},
     voice::Voice,
     Action, Shared,
@@ -41,16 +40,16 @@ const IDLE_SLEEP: Duration = Duration::from_millis(200); // Minimized + no Sypho
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
     Live,
+    Setup,
     Studio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StudioTab {
-    Obs,
-    Mic,
+enum SetupTab {
+    Model,
+    Audio,
     Light,
-    Motion,
-    Rig,
+    Obs,
     App,
 }
 
@@ -61,7 +60,7 @@ enum RenderMsg {
     /// Action label or expression name; answers what happened.
     Play(String, mpsc::Sender<Result<String, String>>),
     /// Answers with the pixels of the next rendered frame.
-    Snapshot(mpsc::Sender<Result<Vec<u8>, String>>),
+    Snapshot(mpsc::Sender<Result<(Vec<u8>, u32), String>>),
 }
 
 /// What the render thread is doing, mirrored for the buttons: hotkeys change it
@@ -76,6 +75,7 @@ struct LiveState {
 }
 
 struct RenderBridge {
+    pending_preview: Mutex<Option<wgpu::TextureView>>,
     window_visible: AtomicBool,
     /// Keeps rendering for command line requests while nothing else looks.
     awake_until: Mutex<Option<Instant>>,
@@ -96,6 +96,7 @@ struct RenderBridge {
 impl Default for RenderBridge {
     fn default() -> Self {
         Self {
+            pending_preview: Mutex::default(),
             window_visible: AtomicBool::new(true),
             awake_until: Default::default(),
             syphon_clients: AtomicBool::new(false),
@@ -122,7 +123,10 @@ pub struct HoodTuberApp {
     bridge: Arc<RenderBridge>,
     tx_render: mpsc::Sender<RenderMsg>,
     mode: AppMode,
-    tab: StudioTab,
+    tab: SetupTab,
+    show_live_panel: bool,
+    show_model_picker: bool,
+    model_search: String,
     hotkey_notice: String,
     preview_when_unfocused: bool,
     obs_password: String,
@@ -141,6 +145,7 @@ pub struct HoodTuberApp {
     pub wizard_step: u8,
     pub show_crop_editor: bool,
     pub crop_show_zones: bool,
+    show_capture_window: bool,
 }
 
 impl HoodTuberApp {
@@ -157,13 +162,10 @@ impl HoodTuberApp {
             .target_fps
             .store(if initial_fps == 30 { 30 } else { 60 }, Ordering::Relaxed);
         let (tx_render, rx_render) = mpsc::channel::<RenderMsg>();
-        #[cfg(target_os = "macos")]
         let hotkey_notice = match hotkeys::register(tx_render.clone()) {
             0 => String::new(),
             n => format!("{n} hotkeys are taken by another app."),
         };
-        #[cfg(not(target_os = "macos"))]
-        let hotkey_notice = String::new();
         *bridge.controls.lock().unwrap() = load_controls(&shared);
         crate::voice::spawn(shared.clone(), bridge.voice.clone());
         let mut preview_tex = None;
@@ -247,11 +249,14 @@ impl HoodTuberApp {
             bridge,
             tx_render,
             mode: if show_wizard {
-                AppMode::Studio
+                AppMode::Setup
             } else {
                 AppMode::Live
             },
-            tab: StudioTab::Obs,
+            tab: SetupTab::Model,
+            show_live_panel: true,
+            show_model_picker: false,
+            model_search: String::new(),
             hotkey_notice,
             preview_when_unfocused: false,
             obs_password: String::new(),
@@ -270,15 +275,12 @@ impl HoodTuberApp {
             wizard_step: 1,
             show_crop_editor: false,
             crop_show_zones: true,
+            show_capture_window: false,
         }
     }
 
     pub fn bridge_has_syphon(&self) -> bool {
         self.bridge.syphon_clients.load(Ordering::Relaxed)
-    }
-
-    pub fn cached_db_value(&self) -> f32 {
-        self.cached_db
     }
 
     fn drain_ui_events(&mut self) {
@@ -326,122 +328,252 @@ impl HoodTuberApp {
         let _ = self.shared.patch(patch, false);
     }
 
+    fn reload_models(&self) {
+        // Picks up newer shipped characters; edited ones are left alone.
+        if let Some(bundled) = models::bundled_dir() {
+            if let Err(error) = models::seed(&bundled, &self.shared.file) {
+                self.shared
+                    .report(json!({"renderError": format!("{error:#}")}));
+            }
+        }
+        self.bridge.reload_model.store(true, Ordering::Relaxed);
+        if let Ok(list) = models::scan(&self.shared.file) {
+            self.shared.report(json!({"models": list}));
+        }
+    }
+
+    fn import_png_dialog(&mut self) -> bool {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_file()
+        {
+            if let (Some(fname), Ok(bytes)) = (
+                path.file_name().and_then(|s| s.to_str()),
+                fs::read(&path),
+            ) {
+                match models::import(&self.shared.file, fname, &bytes) {
+                    Ok(id) => {
+                        if let Ok(list) = models::scan(&self.shared.file) {
+                            self.shared.report(json!({"models": list}));
+                        }
+                        self.patch(json!({"model": id}));
+                        self.model_notice = format!("Loaded {id}");
+                        return true;
+                    }
+                    Err(e) => self.model_notice = format!("Error: {e}"),
+                }
+            }
+        }
+        false
+    }
+
     fn draw_header(&mut self, ui: &mut egui::Ui) {
         let connected = self.cached_status["connected"] == true;
         let syphon_connected = self.bridge.syphon_clients.load(Ordering::Relaxed);
         let light_active = self.cached_status["light"].as_str() == Some("active");
         let fps = self.bridge.render_fps_x10.load(Ordering::Relaxed) as f32 / 10.0;
+        let mut running = self.cached_cfg["running"].as_bool().unwrap_or(true);
+        let size = OUTPUT_SIZE * self.cached_cfg["outputScale"].as_u64().unwrap_or(1) as u32;
 
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("HoodTuber")
-                    .size(16.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.add_space(10.0);
-
             let mut nav_mode = self.mode;
             if widgets::segmented_control(
                 ui,
                 &mut nav_mode,
-                &[(AppMode::Live, "Live"), (AppMode::Studio, "Studio")],
+                &[
+                    (AppMode::Live, "Live"),
+                    (AppMode::Setup, "Setup"),
+                    (AppMode::Studio, "Studio"),
+                ],
             ) {
                 self.mode = nav_mode;
                 self.show_wizard = false;
             }
 
+            ui.add_space(6.0);
+            let current_id = self.cached_cfg["model"].as_str().unwrap_or("");
+            let current_name = self.cached_status["models"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|m| m["id"] == current_id))
+                .and_then(|m| m["name"].as_str())
+                .unwrap_or(if current_id.is_empty() {
+                    "Select model"
+                } else {
+                    current_id
+                })
+                .to_owned();
+            if widgets::dropdown_button(ui, &current_name, self.show_model_picker)
+                .on_hover_text("Choose character model")
+                .clicked()
+            {
+                self.show_model_picker = !self.show_model_picker;
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::action_button(ui, "Setup Guide", ButtonVariant::Secondary).clicked() {
-                    self.mode = AppMode::Studio;
-                    self.show_wizard = true;
-                    self.wizard_step = 1;
-                }
-                if widgets::action_button(ui, "Reload model", ButtonVariant::Secondary).clicked() {
-                    // Picks up newer shipped characters; edited ones are left alone.
-                    if let Some(bundled) = models::bundled_dir() {
-                        if let Err(error) = models::seed(&bundled, &self.shared.file) {
-                            self.shared
-                                .report(json!({"renderError": format!("{error:#}")}));
-                        }
+                if self.mode == AppMode::Live && !self.show_wizard {
+                    let toggle_label = if self.show_live_panel {
+                        "Focus"
+                    } else {
+                        "Controls"
+                    };
+                    let toggle_tip = if self.show_live_panel {
+                        "Hide Live controls to focus on the avatar"
+                    } else {
+                        "Show Live expressions and actions"
+                    };
+                    if widgets::action_button(ui, toggle_label, ButtonVariant::Secondary)
+                        .on_hover_text(toggle_tip)
+                        .clicked()
+                    {
+                        self.show_live_panel = !self.show_live_panel;
                     }
-                    self.bridge.reload_model.store(true, Ordering::Relaxed);
-                    if let Ok(list) = models::scan(&self.shared.file) {
-                        self.shared.report(json!({"models": list}));
-                    }
                 }
-                widgets::badge(ui, BadgeTone::Neutral, &format!("{fps:.0} FPS"), false);
-                widgets::badge(
+
+                if widgets::action_button(
                     ui,
-                    if light_active {
-                        BadgeTone::Accent
+                    if running { "Pause" } else { "Resume" },
+                    if running {
+                        ButtonVariant::Secondary
                     } else {
-                        BadgeTone::Neutral
+                        ButtonVariant::Primary
                     },
-                    if light_active { "Light live" } else { "Light off" },
-                    true,
+                )
+                .clicked()
+                {
+                    running = !running;
+                    self.patch(json!({"running": running}));
+                }
+
+                // Single calm status cluster instead of four separate pills.
+                let summary = if !running {
+                    "Paused".to_owned()
+                } else if syphon_connected {
+                    format!("Live · {fps:.0} FPS")
+                } else {
+                    format!("Ready · {fps:.0} FPS")
+                };
+                let tooltip = format!(
+                    "OBS: {}\n{}: {} ({size} × {size})\nAmbient light: {}\nRender: {fps:.0} FPS\n\nClick to open Setup",
+                    if connected { "Connected" } else { "Disconnected" },
+                    platform::output_name(),
+                    if syphon_connected { "Streaming" } else { "Ready" },
+                    if light_active { "Active" } else { "Off" },
                 );
-                widgets::badge(
-                    ui,
-                    if syphon_connected {
-                        BadgeTone::Success
+                let pill_resp = egui::Frame::new()
+                    .fill(theme::CONTROL_TRACK_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::CARD_BORDER))
+                    .corner_radius(CornerRadius::same(99))
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            for color in [
+                                if connected {
+                                    theme::SUCCESS
+                                } else {
+                                    theme::AMBER
+                                },
+                                if syphon_connected {
+                                    theme::SUCCESS
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                                if light_active {
+                                    theme::ACCENT_FILL
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            ] {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                                ui.painter().circle_filled(r.center(), 3.0, color);
+                            }
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(summary)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_text(tooltip);
+                if pill_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if pill_resp.clicked() {
+                    self.mode = AppMode::Setup;
+                    self.show_wizard = false;
+                    self.tab = if !connected {
+                        SetupTab::Obs
                     } else {
-                        BadgeTone::Neutral
-                    },
-                    if syphon_connected {
-                        "Syphon live"
-                    } else {
-                        "Syphon ready"
-                    },
-                    true,
-                );
-                widgets::badge(
-                    ui,
-                    if connected {
-                        BadgeTone::Success
-                    } else {
-                        BadgeTone::Amber
-                    },
-                    if connected { "OBS" } else { "OBS off" },
-                    true,
-                );
+                        SetupTab::App
+                    };
+                }
             });
         });
+    }
+
+    fn preview_bg_color(&self) -> (Color32, bool) {
+        match self.cached_cfg["previewBg"].as_str().unwrap_or("dark") {
+            "black" => (Color32::BLACK, false),
+            "mid" => (Color32::from_rgb(0x6b, 0x6b, 0x73), false),
+            "white" => (Color32::WHITE, false),
+            "green" => (Color32::from_rgb(0x00, 0xb1, 0x40), true),
+            "blue" => (Color32::from_rgb(0x00, 0x47, 0xbb), true),
+            _ => (theme::SIDEBAR_BG, false),
+        }
     }
 
     fn draw_preview(&self, ui: &mut egui::Ui) {
         let side = ui.available_width().min(ui.available_height()).max(220.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+        let (bg, chroma) = self.preview_bg_color();
         ui.painter().rect(
             rect,
-            14.0,
-            theme::SIDEBAR_BG,
-            Stroke::new(1.0_f32, theme::CARD_BORDER),
+            if chroma { 0.0 } else { 14.0 },
+            bg,
+            if chroma {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0_f32, theme::CARD_BORDER)
+            },
             egui::StrokeKind::Inside,
         );
         if let Some(tex_id) = self.preview_tex {
             ui.painter().image(
                 tex_id,
-                rect.shrink(4.0),
+                if chroma { rect } else { rect.shrink(4.0) },
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
         }
     }
 
-    fn model_picker(&mut self, ui: &mut egui::Ui, current: &str, status: &Value) {
+    fn model_picker(&mut self, ui: &mut egui::Ui, current: &str, status: &Value) -> bool {
         let models: Vec<Value> = status["models"].as_array().cloned().unwrap_or_default();
         self.thumbnails.refresh(ui.ctx(), &self.shared.file, &models);
         if models.is_empty() {
             ui.label("No characters found.");
+            return false;
         }
+        let query = self.model_search.trim().to_lowercase();
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             for m in &models {
                 let Some(id) = m["id"].as_str() else { continue };
                 let name = m["name"].as_str().unwrap_or(id);
-                let card = self.thumbnails.card(ui, id, name, current == id);
                 let description = m["description"].as_str().unwrap_or("");
+                if !query.is_empty()
+                    && !name.to_lowercase().contains(&query)
+                    && !id.to_lowercase().contains(&query)
+                    && !description.to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                let card = self.thumbnails.card(ui, id, name, current == id);
                 let card = if description.is_empty() {
                     card
                 } else {
@@ -454,11 +586,79 @@ impl HoodTuberApp {
         });
         if let Some(id) = picked {
             self.patch(json!({ "model": id }));
+            self.model_search.clear();
+            return true;
         }
         let selected = models.iter().find(|m| m["id"] == current);
         if let Some(text) = selected.and_then(|m| m["description"].as_str()) {
-            ui.label(RichText::new(text).size(12.0).color(theme::TEXT_SECONDARY));
+            if !text.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(text).size(12.0).color(theme::TEXT_SECONDARY));
+            }
         }
+        false
+    }
+
+    fn draw_model_picker_popup(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_model_picker = false;
+            return;
+        }
+        let mut open = self.show_model_picker;
+        let cfg = self.cached_cfg.clone();
+        let status = self.cached_status.clone();
+        let current = cfg["model"].as_str().unwrap_or("").to_owned();
+        let mut close_now = false;
+
+        egui::Window::new("Select Character Model")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .default_height(420.0)
+            .min_width(360.0)
+            .min_height(260.0)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.model_search)
+                            .hint_text("Search models…")
+                            .desired_width((ui.available_width() - 196.0).max(140.0)),
+                    );
+                    if widgets::action_button(ui, "Reload", ButtonVariant::Secondary)
+                        .on_hover_text("Reload current model and scan folder")
+                        .clicked()
+                    {
+                        self.reload_models();
+                    }
+                    if widgets::action_button(ui, "Upload PNG…", ButtonVariant::Secondary).clicked()
+                        && self.import_png_dialog()
+                    {
+                        close_now = true;
+                    }
+                });
+                if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                if !self.model_notice.is_empty() {
+                    ui.label(
+                        RichText::new(&self.model_notice)
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("model_picker_scroll")
+                    .show(ui, |ui| {
+                        if self.model_picker(ui, &current, &status) {
+                            close_now = true;
+                        }
+                    });
+            });
+
+        self.show_model_picker = open && !close_now;
     }
 
     fn draw_package_actions(&mut self, ui: &mut egui::Ui, m: &Manifest) {
@@ -531,183 +731,242 @@ impl HoodTuberApp {
     }
 
     fn draw_voice_card(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
+        let audio_source = cfg["audioSource"].as_str().unwrap_or("off");
         widgets::section_card(ui, Some("MOUTH SHAPES"), |ui| {
-            let mut on = cfg["mouthShapes"] == true;
-            widgets::setting_row(
-                ui,
-                "Shape the mouth from speech",
-                Some("Listens to the microphone itself. Nothing is stored or sent."),
-                |ui| {
-                    if widgets::toggle_switch(ui, &mut on).changed() {
-                        self.patch(json!({"mouthShapes": on}));
-                    }
-                },
-            );
-            if !on {
+            if audio_source == "off" {
+                ui.label(
+                    RichText::new("Select OBS or Microphone as Input Source above to enable mouth shapes from speech.")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
                 return;
             }
-            let current = cfg["micDevice"].as_str().unwrap_or("").to_owned();
-            egui::ComboBox::from_id_salt("mic_device")
-                .selected_text(if current.is_empty() {
-                    "System default microphone"
-                } else {
-                    &current
-                })
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(current.is_empty(), "System default microphone")
-                        .clicked()
-                    {
-                        self.patch(json!({"micDevice": ""}));
-                    }
-                    let devices = self.bridge.voice.devices.lock().unwrap().clone();
-                    for name in devices {
-                        if ui.selectable_label(current == name, &name).clicked() {
-                            self.patch(json!({"micDevice": name}));
-                        }
-                    }
-                });
-            let state = if cfg["voiceEnabled"] != true {
-                "Microphone lip-sync is switched off"
+            let mut on = cfg["mouthShapes"] == true;
+            let desc = if audio_source == "mic" {
+                "Uses the microphone selected above. Nothing is stored or sent."
             } else {
-                status["voiceState"].as_str().unwrap_or("")
+                "Optional: listens to a local microphone for vowel shapes while OBS stays in charge of volume and mute. Nothing is stored or sent."
             };
-            ui.label(RichText::new(state).size(11.5).color(theme::TEXT_SECONDARY));
+            widgets::setting_row(ui, "Shape the mouth from speech", Some(desc), |ui| {
+                if widgets::toggle_switch(ui, &mut on).changed() {
+                    self.patch(json!({"mouthShapes": on}));
+                }
+            });
+            if audio_source == "obs" && on {
+                let current = cfg["micDevice"].as_str().unwrap_or("").to_owned();
+                egui::ComboBox::from_id_salt("mic_device")
+                    .selected_text(if current.is_empty() {
+                        "System default microphone"
+                    } else {
+                        &current
+                    })
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(current.is_empty(), "System default microphone")
+                            .clicked()
+                        {
+                            self.patch(json!({"micDevice": ""}));
+                        }
+                        let devices = self.bridge.voice.devices.lock().unwrap().clone();
+                        for name in devices {
+                            if ui.selectable_label(current == name, &name).clicked() {
+                                self.patch(json!({"micDevice": name}));
+                            }
+                        }
+                    });
+                let state = status["voiceState"].as_str().unwrap_or("");
+                if !state.is_empty() {
+                    ui.label(RichText::new(state).size(11.5).color(theme::TEXT_SECONDARY));
+                }
+            }
         });
     }
 
     fn draw_live_panel(&mut self, ui: &mut egui::Ui) {
-        widgets::pane_header(
-            ui,
-            "Live Control",
-            Some("Override idle motion per channel during your stream."),
-        );
-
         let cfg = self.cached_cfg.clone();
         let status = self.cached_status.clone();
-        widgets::section_card(ui, Some("CHARACTER MODEL"), |ui| {
-            let current = cfg["model"].as_str().unwrap_or("");
-            self.model_picker(ui, current, &status);
-            if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
-                ui.colored_label(Color32::LIGHT_RED, error);
-            }
-        });
+        if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
+            widgets::callout(ui, BadgeTone::Live, error);
+            ui.add_space(6.0);
+        }
 
         let active = self.bridge.active.lock().unwrap().clone();
         let expression = self.bridge.live.lock().unwrap().expression;
         widgets::section_card(ui, Some("EXPRESSIONS"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (i, expr) in Expression::ALL.iter().enumerate() {
-                    if active
+            let visible: Vec<(usize, Expression)> = Expression::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, expr)| {
+                    active
                         .as_ref()
-                        .is_some_and(|(_, m)| !m.expressions.contains(expr))
-                    {
-                        continue;
-                    }
-                    let active = expression == *expr;
-                    let variant = if active {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(expr.label()).size(12.5).strong().color(
-                                    if active {
-                                        theme::ON_ACCENT
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    },
-                                ),
-                            )
-                            .fill(if active {
-                                theme::ACCENT_FILL
-                            } else {
-                                theme::BG_BUTTON
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if active {
-                                    theme::ACCENT_FILL
-                                } else {
-                                    theme::CARD_BORDER
-                                },
-                            ))
-                            .corner_radius(theme::BUTTON_RADIUS)
-                            .min_size(egui::vec2(96.0, 34.0)),
+                        .is_none_or(|(_, m)| m.expressions.contains(expr))
+                })
+                .collect();
+            let gap = 6.0;
+            let width = ui.available_width();
+            let columns = if width >= 480.0 { 3 } else { 2 };
+            let cell = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+            egui::Grid::new("live_expressions")
+                .spacing(egui::vec2(gap, gap))
+                .min_col_width(cell)
+                .show(ui, |ui| {
+                    for (pos, (i, expr)) in visible.into_iter().enumerate() {
+                        let hotkey = (i < 9).then(|| (i + 1).to_string());
+                        if widgets::expression_tile(
+                            ui,
+                            cell,
+                            expr.label(),
+                            hotkey.as_deref(),
+                            expression == expr,
                         )
-                        .on_hover_text(format!("{} · Ctrl+Option+Shift+{}", expr.label(), i + 1))
+                        .on_hover_text(format!(
+                            "{} · {}+Shift+{}",
+                            expr.label(),
+                            platform::shortcut_modifier(),
+                            i + 1
+                        ))
                         .clicked()
-                    {
-                        let _ = variant;
-                        let _ = self.tx_render.send(RenderMsg::SetExpression(*expr));
+                        {
+                            let _ = self.tx_render.send(RenderMsg::SetExpression(expr));
+                        }
+                        if (pos + 1) % columns == 0 {
+                            ui.end_row();
+                        }
                     }
-                }
-            });
+                });
         });
 
         widgets::section_card(ui, Some("ACTIONS"), |ui| {
             if let Some((_, m)) = &active {
                 self.draw_package_actions(ui, m);
             }
+            let default_hint = format!(
+                "Shortcuts: {}+1–9 · add Shift for expressions",
+                platform::shortcut_modifier()
+            );
             let hint = if self.hotkey_notice.is_empty() {
-                "Hotkeys: Ctrl+Option+number for actions, add Shift for expressions."
+                default_hint.as_str()
             } else {
                 &self.hotkey_notice
             };
-            ui.label(RichText::new(hint).size(11.5).color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_MUTED));
         });
 
-        if let Some((id, m)) = &active {
-            self.draw_model_controls(ui, id, m);
-        }
-        // Only offered where the model has lip shapes, or while it is still on.
-        let shapes = active.as_ref().is_some_and(|(_, m)| m.uses("form"));
-        if shapes || cfg["mouthShapes"] == true {
-            self.draw_voice_card(ui, &cfg, &status);
-        }
-
-        widgets::section_card(ui, Some("OUTPUT"), |ui| {
-            widgets::setting_row(
-                ui,
-                "Syphon Metal Server",
-                Some("HoodTuber · 1120 × 1120 transparent"),
-                |ui| {
-                    let live = self.bridge.syphon_clients.load(Ordering::Relaxed);
-                    widgets::badge(
-                        ui,
-                        if live {
-                            BadgeTone::Success
-                        } else {
-                            BadgeTone::Neutral
-                        },
-                        if live { "Connected" } else { "Ready" },
-                        true,
-                    );
-                },
-            );
-            widgets::divider(ui);
-            ui.label(
-                RichText::new("Tip: clicking into OBS or minimizing puts the Studio UI to 0 FPS while the background Metal thread keeps streaming.")
-                    .size(11.5)
-                    .color(theme::TEXT_SECONDARY),
-            );
+        widgets::section_card(ui, Some("BACKGROUND"), |ui| {
+            let current = cfg["previewBg"].as_str().unwrap_or("dark");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for (id, label, swatch) in [
+                    ("black", "Black", Color32::BLACK),
+                    ("dark", "Dark", theme::SIDEBAR_BG),
+                    ("mid", "Mid", Color32::from_rgb(0x6b, 0x6b, 0x73)),
+                    ("white", "White", Color32::WHITE),
+                    ("green", "Green", Color32::from_rgb(0x00, 0xb1, 0x40)),
+                    ("blue", "Blue", Color32::from_rgb(0x00, 0x47, 0xbb)),
+                ] {
+                    let active = current == id;
+                    let fill = if active {
+                        theme::CONTROL_PILL_BG
+                    } else {
+                        theme::CONTROL_TRACK_BG
+                    };
+                    let stroke = if active {
+                        Stroke::new(1.0_f32, theme::ACCENT_FILL)
+                    } else {
+                        Stroke::new(1.0_f32, theme::CARD_BORDER)
+                    };
+                    let resp = egui::Frame::new()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 5.0, swatch);
+                                ui.painter().circle_stroke(
+                                    dot.center(),
+                                    5.0,
+                                    Stroke::new(1.0_f32, Color32::from_white_alpha(60)),
+                                );
+                                ui.label(
+                                    RichText::new(label).size(11.5).strong().color(if active {
+                                        theme::TEXT_PRIMARY
+                                    } else {
+                                        theme::TEXT_SECONDARY
+                                    }),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() && !active {
+                        self.patch(json!({"previewBg": id}));
+                    }
+                }
+            });
         });
+
+        // Subtle live toggles (only shown when applicable to this model / setup).
+        let has_ambient = active.as_ref().is_some_and(|(_, m)| m.ambient);
+        let audio_source = cfg["audioSource"].as_str().unwrap_or("off");
+        let mic_active = match audio_source {
+            "obs" => !cfg["mic"].as_str().unwrap_or("").is_empty(),
+            "mic" => true,
+            _ => false,
+        };
+        if has_ambient || mic_active {
+            widgets::section_card(ui, Some("LIVE STATUS"), |ui| {
+                if has_ambient {
+                    let mut send = cfg["send"].as_bool().unwrap_or(true);
+                    widgets::setting_row(ui, "Scene light", None, |ui| {
+                        if widgets::toggle_switch(ui, &mut send).changed() {
+                            self.patch(json!({"send": send}));
+                        }
+                    });
+                }
+                if has_ambient && mic_active {
+                    widgets::divider(ui);
+                }
+                if mic_active {
+                    let gate = cfg["gate"].as_i64().unwrap_or(-45) as f32;
+                    let meter_db = if audio_source == "mic" {
+                        self.bridge.voice.db()
+                    } else {
+                        self.cached_db
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if audio_source == "obs" { "OBS" } else { "Mic" })
+                                .size(12.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.add_space(6.0);
+                        draw_mic_meter(ui, meter_db, gate);
+                    });
+                }
+            });
+        }
     }
 
-    fn draw_studio_panel(&mut self, ui: &mut egui::Ui) {
+    fn draw_setup_panel(&mut self, ui: &mut egui::Ui) {
         widgets::segmented_control(
             ui,
             &mut self.tab,
             &[
-                (StudioTab::Obs, "OBS"),
-                (StudioTab::Mic, "Mic"),
-                (StudioTab::Light, "Light"),
-                (StudioTab::Motion, "Motion"),
-                (StudioTab::Rig, "Rig"),
-                (StudioTab::App, "App"),
+                (SetupTab::Model, "Model"),
+                (SetupTab::Audio, "Audio"),
+                (SetupTab::Light, "Light"),
+                (SetupTab::Obs, "OBS"),
+                (SetupTab::App, "App"),
             ],
         );
         ui.add_space(10.0);
@@ -715,15 +974,11 @@ impl HoodTuberApp {
         let cfg = self.cached_cfg.clone();
         let status = self.cached_status.clone();
         egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-            StudioTab::Obs => self.draw_tab_obs_inner(ui, &cfg, &status, false),
-            StudioTab::Mic => self.draw_tab_mic_inner(ui, &cfg, &status),
-            StudioTab::Light => self.draw_tab_light_inner(ui, &cfg, &status),
-            StudioTab::Motion => self.draw_tab_motion(ui, &cfg, &status),
-            StudioTab::Rig => {
-                let id = cfg["model"].as_str().unwrap_or("");
-                self.editor.draw(ui, &self.shared, id);
-            }
-            StudioTab::App => self.draw_tab_app(ui, &status),
+            SetupTab::Model => self.draw_tab_model(ui, &cfg, &status),
+            SetupTab::Audio => self.draw_tab_mic_inner(ui, &cfg, &status),
+            SetupTab::Light => self.draw_tab_light_inner(ui, &cfg, &status),
+            SetupTab::Obs => self.draw_tab_obs_inner(ui, &cfg, &status, false),
+            SetupTab::App => self.draw_tab_app(ui, &status),
         });
     }
 
@@ -795,7 +1050,46 @@ impl HoodTuberApp {
                 });
             });
         } else {
-            widgets::section_card(ui, Some("SYPHON SOURCE"), |ui| {
+            let source_heading = format!("{} SOURCE", platform::output_name().to_uppercase());
+            widgets::section_card(ui, Some(&source_heading), |ui| {
+                #[cfg(target_os = "linux")]
+                {
+                    let mut linux_mode = match cfg["linuxOutput"].as_str() {
+                        Some("vkcapture") => "vkcapture",
+                        _ => "window",
+                    };
+                    widgets::setting_row(
+                        ui,
+                        "Capture method",
+                        Some("Window Capture works with stock OBS; obs-vkcapture uses zero-copy Vulkan DMA-BUF."),
+                        |ui| {
+                            if widgets::segmented_control(
+                                ui,
+                                &mut linux_mode,
+                                &[("window", "Window Capture"), ("vkcapture", "obs-vkcapture")],
+                            ) {
+                                self.patch(json!({"linuxOutput": linux_mode}));
+                            }
+                        },
+                    );
+                    widgets::setting_row(
+                        ui,
+                        "Clean capture output window",
+                        Some("Opens a transparent \"HoodTuber Output\" window with only the avatar."),
+                        |ui| {
+                            widgets::toggle_switch(ui, &mut self.show_capture_window);
+                        },
+                    );
+                    if linux_mode == "vkcapture" {
+                        let msg = if platform::vkcapture_env_active() {
+                            "OBS_VKCAPTURE=1 detected — ready for OBS Game Capture (vkcapture)."
+                        } else {
+                            "Launch with OBS_VKCAPTURE=1 hoodtuber (or obs-gamecapture hoodtuber) for Vulkan capture."
+                        };
+                        ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_SECONDARY));
+                    }
+                    widgets::divider(ui);
+                }
                 ui.label(
                     RichText::new("OBS Source Name")
                         .size(12.0)
@@ -814,8 +1108,9 @@ impl HoodTuberApp {
                 )
                 .clicked()
                 {
-                    self.shared
-                        .report(json!({"sourceFeedback": "Creating Syphon source in OBS…"}));
+                    self.shared.report(json!({
+                        "sourceFeedback": format!("Creating {} source in OBS…", platform::output_name())
+                    }));
                     self.shared.send("create_source", Value::Null);
                 }
                 if let Some(fb) = status["sourceFeedback"].as_str().filter(|s| !s.is_empty()) {
@@ -847,62 +1142,129 @@ impl HoodTuberApp {
     pub fn draw_tab_mic_inner(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
         widgets::pane_header(
             ui,
-            "Microphone",
-            Some("Drive lip-sync directly from your OBS mixer volume meter."),
+            "Audio & Lip-Sync",
+            Some("Choose an audio source to drive mouth motion."),
         );
 
-        widgets::section_card(ui, Some("INPUT"), |ui| {
-            let mut voice_on = cfg["voiceEnabled"].as_bool().unwrap_or(true);
-            widgets::setting_row(
+        let mut audio_source = match cfg["audioSource"].as_str() {
+            Some("obs") => "obs",
+            Some("mic") => "mic",
+            _ => "off",
+        };
+        widgets::section_card(ui, Some("INPUT SOURCE"), |ui| {
+            if widgets::segmented_control(
                 ui,
-                "Microphone lip-sync",
-                Some("Opens and closes the mouth from voice volume."),
-                |ui| {
-                    if widgets::toggle_switch(ui, &mut voice_on).changed() {
-                        self.patch(json!({"voiceEnabled": voice_on, "automouth": true}));
-                    }
-                },
-            );
+                &mut audio_source,
+                &[
+                    ("off", "No input"),
+                    ("obs", "OBS"),
+                    ("mic", "Microphone"),
+                ],
+            ) {
+                self.patch(json!({
+                    "audioSource": audio_source,
+                    "voiceEnabled": audio_source != "off",
+                    "automouth": true
+                }));
+            }
             widgets::divider(ui);
-            let current_mic = cfg["mic"].as_str().unwrap_or("").to_owned();
-            egui::ComboBox::from_label("OBS Mixer Input")
-                .selected_text(if current_mic.is_empty() {
-                    "Microphone off"
-                } else {
-                    &current_mic
-                })
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(current_mic.is_empty(), "Microphone off")
-                        .clicked()
-                    {
-                        self.patch(json!({"mic": "", "automouth": true}));
-                    }
-                    if let Some(inputs) = status["inputs"].as_array() {
-                        for inp in inputs.iter().filter_map(|v| v.as_str()) {
-                            if ui.selectable_label(current_mic == inp, inp).clicked() {
-                                self.patch(json!({"mic": inp, "automouth": true}));
+            match audio_source {
+                "obs" => {
+                    let current_mic = cfg["mic"].as_str().unwrap_or("").to_owned();
+                    egui::ComboBox::from_id_salt("obs_mixer_input")
+                        .selected_text(if current_mic.is_empty() {
+                            "Select OBS input…"
+                        } else {
+                            &current_mic
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(current_mic.is_empty(), "None")
+                                .clicked()
+                            {
+                                self.patch(json!({"mic": "", "automouth": true}));
                             }
-                        }
+                            if let Some(inputs) = status["inputs"].as_array() {
+                                for inp in inputs.iter().filter_map(|v| v.as_str()) {
+                                    if ui.selectable_label(current_mic == inp, inp).clicked() {
+                                        self.patch(json!({"mic": inp, "automouth": true}));
+                                    }
+                                }
+                            }
+                        });
+                    if status["connected"] != true {
+                        ui.label(
+                            RichText::new("Connect to OBS in the OBS tab to load available inputs.")
+                                .size(11.5)
+                                .color(theme::TEXT_SECONDARY),
+                        );
                     }
-                });
+                }
+                "mic" => {
+                    let current = cfg["micDevice"].as_str().unwrap_or("").to_owned();
+                    egui::ComboBox::from_id_salt("mic_device")
+                        .selected_text(if current.is_empty() {
+                            "System default microphone"
+                        } else {
+                            &current
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(current.is_empty(), "System default microphone")
+                                .clicked()
+                            {
+                                self.patch(json!({"micDevice": ""}));
+                            }
+                            let devices = self.bridge.voice.devices.lock().unwrap().clone();
+                            for name in devices {
+                                if ui.selectable_label(current == name, &name).clicked() {
+                                    self.patch(json!({"micDevice": name}));
+                                }
+                            }
+                        });
+                    let state = status["voiceState"].as_str().unwrap_or("");
+                    if !state.is_empty() {
+                        ui.label(RichText::new(state).size(11.5).color(theme::TEXT_SECONDARY));
+                    }
+                }
+                _ => {
+                    ui.label(
+                        RichText::new("Lip-sync is disabled. No audio input is captured.")
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            }
         });
 
-        widgets::section_card(ui, Some("SENSITIVITY"), |ui| {
-            let mut gate = cfg["gate"].as_i64().unwrap_or(-45) as i32;
-            draw_mic_meter(ui, self.cached_db, gate as f32);
-            if ui
-                .add(egui::Slider::new(&mut gate, -65..=-20).text("Opening threshold (dB)"))
-                .changed()
-            {
-                self.patch(json!({"gate": gate}));
-            }
-            ui.label(
-                RichText::new("Violet line = open threshold. Amber line = close threshold (−4 dB hysteresis to prevent flicker).")
-                    .size(11.5)
-                    .color(theme::TEXT_SECONDARY),
-            );
-        });
+        if audio_source != "off" {
+            widgets::section_card(ui, Some("SENSITIVITY"), |ui| {
+                let mut gate = cfg["gate"].as_i64().unwrap_or(-45) as i32;
+                let meter_db = if audio_source == "mic" {
+                    self.bridge.voice.db()
+                } else {
+                    self.cached_db
+                };
+                draw_mic_meter(ui, meter_db, gate as f32);
+                if ui
+                    .add(egui::Slider::new(&mut gate, -65..=-20).text("Opening threshold (dB)"))
+                    .changed()
+                {
+                    self.patch(json!({"gate": gate}));
+                }
+                ui.label(
+                    RichText::new("Violet line = open threshold · Amber line = close threshold (−4 dB hysteresis).")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            });
+        }
+
+        let active = self.bridge.active.lock().unwrap().clone();
+        let shapes = active.as_ref().is_some_and(|(_, m)| m.uses("form"));
+        if shapes || cfg["mouthShapes"] == true {
+            self.draw_voice_card(ui, cfg, status);
+        }
     }
 
     pub fn draw_tab_light_inner(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
@@ -1018,41 +1380,44 @@ impl HoodTuberApp {
         });
     }
 
-    fn draw_tab_motion(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
+    fn draw_tab_model(&mut self, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
         widgets::pane_header(
             ui,
-            "Motion & Models",
-            Some("Switch character artwork, typing mode, and manual channel overrides."),
+            "Model",
+            Some("Active character, model controls, and motion."),
         );
 
-        widgets::section_card(ui, Some("CHARACTER MODEL"), |ui| {
+        widgets::section_card(ui, Some("CHARACTER"), |ui| {
             let current_model = cfg["model"].as_str().unwrap_or("").to_owned();
+            let current_name = status["models"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|m| m["id"] == current_model.as_str()))
+                .and_then(|m| m["name"].as_str())
+                .unwrap_or(&current_model)
+                .to_owned();
             if let Some(error) = status["renderError"].as_str().filter(|e| !e.is_empty()) {
                 ui.colored_label(Color32::LIGHT_RED, error);
             }
-            self.model_picker(ui, &current_model, status);
+            widgets::setting_row(
+                ui,
+                if current_name.is_empty() {
+                    "No model selected"
+                } else {
+                    &current_name
+                },
+                Some("Active character model"),
+                |ui| {
+                    if widgets::action_button(ui, "Change…", ButtonVariant::Secondary).clicked() {
+                        self.show_model_picker = true;
+                    }
+                },
+            );
             ui.horizontal(|ui| {
                 if widgets::action_button(ui, "Upload PNG…", ButtonVariant::Secondary).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PNG", &["png"])
-                        .pick_file()
-                    {
-                        if let (Some(fname), Ok(bytes)) = (
-                            path.file_name().and_then(|s| s.to_str()),
-                            fs::read(&path),
-                        ) {
-                            match models::import(&self.shared.file, fname, &bytes) {
-                                Ok(id) => {
-                                    if let Ok(list) = models::scan(&self.shared.file) {
-                                        self.shared.report(json!({"models": list}));
-                                    }
-                                    self.patch(json!({"model": id}));
-                                    self.model_notice = format!("Loaded {id}");
-                                }
-                                Err(e) => self.model_notice = format!("Error: {e}"),
-                            }
-                        }
-                    }
+                    self.import_png_dialog();
+                }
+                if widgets::action_button(ui, "Reload", ButtonVariant::Secondary).clicked() {
+                    self.reload_models();
                 }
             });
             if !self.model_notice.is_empty() {
@@ -1083,58 +1448,99 @@ impl HoodTuberApp {
                 });
         });
 
-        widgets::section_card(ui, Some("CHANNELS"), |ui| {
-            for (idx, (key, label, min, max)) in [
-                ("yaw", "Head turn", -100, 100),
-                ("head", "Head tilt", -100, 100),
-                ("nod", "Nod", -100, 100),
-                ("brow", "Eyebrows", -100, 100),
-                ("eyes", "Gaze", -100, 100),
-                ("contact", "Eye contact", 0, 100),
-                ("blink", "Blink", 0, 100),
-                ("mouth", "Mouth", 0, 100),
-                ("hood", "Breathing & hood", -100, 100),
-                ("arms", "Typing", -100, 100),
-            ]
-            .into_iter()
-            .filter(|(key, ..)| {
-                !matches!(*key, "yaw" | "brow")
-                    || self
-                        .bridge
-                        .active
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .is_some_and(|(_, m)| m.uses(key))
-            })
-            .enumerate()
-            {
-                if idx > 0 {
-                    widgets::divider(ui);
+        let active = self.bridge.active.lock().unwrap().clone();
+        if let Some((id, m)) = &active {
+            self.draw_model_controls(ui, id, m);
+        }
+
+        let channels: Vec<(&str, &str, i32, i32)> = [
+            ("yaw", "Head turn", -100, 100),
+            ("head", "Head tilt", -100, 100),
+            ("nod", "Nod", -100, 100),
+            ("brow", "Eyebrows", -100, 100),
+            ("eyes", "Gaze", -100, 100),
+            ("contact", "Eye contact", 0, 100),
+            ("blink", "Blink", 0, 100),
+            ("mouth", "Mouth", 0, 100),
+            ("hood", "Breathing & hood", -100, 100),
+            ("arms", "Typing", -100, 100),
+        ]
+        .into_iter()
+        .filter(|(key, ..)| {
+            !matches!(*key, "yaw" | "brow")
+                || active.as_ref().is_some_and(|(_, m)| m.uses(key))
+        })
+        .collect();
+        let manual_count = channels
+            .iter()
+            .filter(|(key, ..)| !cfg[format!("auto{key}")].as_bool().unwrap_or(true))
+            .count();
+
+        widgets::section_card(ui, Some("MANUAL OVERRIDES"), |ui| {
+            ui.horizontal(|ui| {
+                let badge_text = if manual_count == 0 {
+                    "All Auto".to_owned()
+                } else {
+                    format!("{manual_count} manual")
+                };
+                widgets::badge(
+                    ui,
+                    if manual_count == 0 {
+                        BadgeTone::Neutral
+                    } else {
+                        BadgeTone::Accent
+                    },
+                    &badge_text,
+                    false,
+                );
+                if manual_count > 0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Reset all to Auto").clicked() {
+                            let mut reset = serde_json::Map::new();
+                            for (key, ..) in &channels {
+                                reset.insert(format!("auto{key}"), json!(true));
+                            }
+                            self.patch(Value::Object(reset));
+                        }
+                    });
                 }
-                let mut val = cfg[key].as_i64().unwrap_or(0) as i32;
-                let mut auto = cfg[format!("auto{key}")].as_bool().unwrap_or(true);
-                ui.horizontal(|ui| {
-                    if widgets::toggle_switch(ui, &mut auto).changed() {
-                        self.patch(json!({ format!("auto{key}"): auto, key: val }));
+            });
+            egui::CollapsingHeader::new(
+                RichText::new("Channel sliders")
+                    .size(12.5)
+                    .color(theme::TEXT_SECONDARY),
+            )
+            .id_salt("setup_manual_channels")
+            .default_open(false)
+            .show(ui, |ui| {
+                for (idx, &(key, label, min, max)) in channels.iter().enumerate() {
+                    if idx > 0 {
+                        widgets::divider(ui);
                     }
-                    ui.label(
-                        RichText::new("Auto")
-                            .size(11.0)
-                            .color(if auto {
-                                theme::ACCENT_TEXT
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    );
-                    if ui
-                        .add(egui::Slider::new(&mut val, min..=max).text(label))
-                        .changed()
-                    {
-                        self.patch(json!({ key: val, format!("auto{key}"): false }));
-                    }
-                });
-            }
+                    let mut val = cfg[key].as_i64().unwrap_or(0) as i32;
+                    let mut auto = cfg[format!("auto{key}")].as_bool().unwrap_or(true);
+                    ui.horizontal(|ui| {
+                        if widgets::toggle_switch(ui, &mut auto).changed() {
+                            self.patch(json!({ format!("auto{key}"): auto, key: val }));
+                        }
+                        ui.label(
+                            RichText::new("Auto")
+                                .size(11.0)
+                                .color(if auto {
+                                    theme::ACCENT_TEXT
+                                } else {
+                                    theme::TEXT_MUTED
+                                }),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut val, min..=max).text(label))
+                            .changed()
+                        {
+                            self.patch(json!({ key: val, format!("auto{key}"): false }));
+                        }
+                    });
+                }
+            });
         });
     }
 
@@ -1147,24 +1553,34 @@ impl HoodTuberApp {
 
         widgets::section_card(ui, Some("PERFORMANCE & STARTUP"), |ui| {
             let mut autostart = status["autostart"].as_bool().unwrap_or(false);
+            let login_desc = format!("Starts automatically when you sign in to {}.", platform::os_name());
             widgets::setting_row(
                 ui,
                 "Launch at login",
-                Some("Starts automatically when you sign in to macOS."),
+                Some(&login_desc),
                 |ui| {
                     if widgets::toggle_switch(ui, &mut autostart).changed() {
-                        let _ = mac::autostart(autostart);
+                        let _ = platform::autostart(autostart);
                         self.shared
-                            .report(json!({"autostart": mac::startup_enabled()}));
+                            .report(json!({"autostart": platform::startup_enabled()}));
                     }
                 },
             );
             widgets::divider(ui);
+            let mut scale = self.cached_cfg["outputScale"].as_u64().unwrap_or(1);
+            let res_label = format!("{} resolution", platform::output_name());
+            widgets::setting_row(ui, &res_label, Some("Pixels per side. Check source size in OBS after changing."), |ui| {
+                if widgets::segmented_control(ui, &mut scale, &[(1, "1120"), (2, "2240"), (3, "3360")]) {
+                    self.patch(json!({"outputScale": scale}));
+                }
+            });
+            widgets::divider(ui);
             let mut cur_fps = self.bridge.target_fps.load(Ordering::Relaxed);
+            let fps_label = format!("{} Output FPS", platform::output_name());
             widgets::setting_row(
                 ui,
-                "Syphon Output FPS",
-                Some("30 FPS cuts GPU/Metal load in half."),
+                &fps_label,
+                Some("30 FPS cuts GPU load in half."),
                 |ui| {
                     if widgets::segmented_control(
                         ui,
@@ -1193,38 +1609,60 @@ impl HoodTuberApp {
             widgets::path_info_row(
                 ui,
                 "Render engine",
-                "Pure Rust · wgpu Push Constants · Metal + Syphon",
+                platform::backend_label(),
             );
         });
 
-        ui.horizontal(|ui| {
-            if widgets::action_button(ui, "Run Setup Guide Again", ButtonVariant::Secondary)
-                .clicked()
-            {
-                self.mode = AppMode::Studio;
-                self.show_wizard = true;
-                self.wizard_step = 1;
-            }
-            if widgets::action_button(ui, "Quit HoodTuber", ButtonVariant::Danger).clicked() {
-                self.bridge.shutdown.store(true, Ordering::Relaxed);
-                std::process::exit(0);
-            }
+        widgets::section_card(ui, Some("HELP & SESSION"), |ui| {
+            widgets::setting_row(
+                ui,
+                "Setup Guide",
+                Some("Walk through OBS, microphone, and ambient lighting again."),
+                |ui| {
+                    if widgets::action_button(ui, "Open Guide", ButtonVariant::Secondary).clicked()
+                    {
+                        self.mode = AppMode::Setup;
+                        self.show_wizard = true;
+                        self.wizard_step = 1;
+                    }
+                },
+            );
+            widgets::divider(ui);
+            widgets::setting_row(
+                ui,
+                "Quit HoodTuber",
+                Some("Stop rendering and close the application."),
+                |ui| {
+                    if widgets::action_button(ui, "Quit", ButtonVariant::Danger).clicked() {
+                        self.bridge.shutdown.store(true, Ordering::Relaxed);
+                        std::process::exit(0);
+                    }
+                },
+            );
         });
     }
 }
 
 impl eframe::App for HoodTuberApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let (Some(id), Some(state)) = (self.preview_tex, frame.wgpu_render_state()) {
+            if let Some(view) = self.bridge.pending_preview.lock().unwrap().take() {
+                state.renderer.write().update_egui_texture_from_wgpu_texture(
+                    &state.device, &view, wgpu::FilterMode::Linear, id,
+                );
+            }
+        }
         let (minimized, focused) = ctx.input(|i| {
             let vp = i.viewport();
             (vp.minimized.unwrap_or(false), vp.focused.unwrap_or(true))
         });
         let ui_animating = !minimized && (focused || self.preview_when_unfocused);
+        let capture_open = self.show_capture_window;
         self.bridge
             .window_visible
-            .store(ui_animating, Ordering::Relaxed);
+            .store(ui_animating || capture_open, Ordering::Relaxed);
 
-        if minimized {
+        if minimized && !capture_open {
             return;
         }
 
@@ -1241,89 +1679,123 @@ impl eframe::App for HoodTuberApp {
                 self.draw_header(ui);
             });
 
-        egui::TopBottomPanel::bottom("footer")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::SIDEBAR_BG)
-                    .inner_margin(Margin::symmetric(16, 10))
-                    .stroke(Stroke::new(1.0_f32, theme::DIVIDER)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let mut running = self.cached_cfg["running"].as_bool().unwrap_or(true);
-                    if widgets::action_button(
-                        ui,
-                        if running { "Pause" } else { "Resume" },
-                        if running {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Primary
-                        },
-                    )
-                    .clicked()
-                    {
-                        running = !running;
-                        self.patch(json!({"running": running}));
-                    }
-                    ui.add_space(6.0);
-                    let mut send = self.cached_cfg["send"].as_bool().unwrap_or(true);
-                    if widgets::toggle_switch(ui, &mut send).changed() {
-                        self.patch(json!({"send": send}));
-                    }
-                    ui.label(
-                        RichText::new("Scene light on avatar")
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                    ui.add_space(8.0);
-                    let gate = self.cached_cfg["gate"].as_i64().unwrap_or(-45) as f32;
-                    draw_mic_meter(ui, self.cached_db, gate);
-                });
-            });
-
-        egui::SidePanel::right("controls")
-            .resizable(true)
-            .default_width(400.0)
-            .min_width(340.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CONTENT_PANEL_BG)
-                    .inner_margin(Margin::symmetric(16, 14))
-                    .stroke(Stroke::new(1.0_f32, theme::DIVIDER)),
-            )
-            .show(ctx, |ui| {
-                if self.show_wizard {
+        if self.show_wizard {
+            egui::SidePanel::right("controls")
+                .resizable(true)
+                .default_width(400.0)
+                .min_width(340.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::CONTENT_PANEL_BG)
+                        .inner_margin(Margin::symmetric(16, 14))
+                        .stroke(Stroke::new(1.0_f32, theme::DIVIDER)),
+                )
+                .show(ctx, |ui| {
                     let cfg = self.cached_cfg.clone();
                     let status = self.cached_status.clone();
                     wizard::draw_setup_guide(self, ui, &cfg, &status);
-                } else {
-                    match self.mode {
+                });
+
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::WINDOW_BG)
+                        .inner_margin(Margin::same(16)),
+                )
+                .show(ctx, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        self.draw_preview(ui);
+                    });
+                });
+        } else if self.mode == AppMode::Studio {
+            let id = self.cached_cfg["model"].as_str().unwrap_or("").to_owned();
+            if self.editor.draw(ctx, &self.shared, &id, self.preview_tex) {
+                self.reload_models();
+            }
+        } else {
+            let show_panel = self.mode == AppMode::Setup || self.show_live_panel;
+            if show_panel {
+                egui::SidePanel::right("controls")
+                    .resizable(true)
+                    .default_width(if self.mode == AppMode::Live {
+                        320.0
+                    } else {
+                        400.0
+                    })
+                    .min_width(280.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::CONTENT_PANEL_BG)
+                            .inner_margin(Margin::symmetric(16, 14))
+                            .stroke(Stroke::new(1.0_f32, theme::DIVIDER)),
+                    )
+                    .show(ctx, |ui| match self.mode {
                         AppMode::Live => {
                             egui::ScrollArea::vertical().show(ui, |ui| self.draw_live_panel(ui));
                         }
-                        AppMode::Studio => self.draw_studio_panel(ui),
-                    }
-                }
-            });
+                        AppMode::Setup => self.draw_setup_panel(ui),
+                        AppMode::Studio => {}
+                    });
+            }
+
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::WINDOW_BG)
+                        .inner_margin(Margin::same(16)),
+                )
+                .show(ctx, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        self.draw_preview(ui);
+                    });
+                });
+        }
 
         if self.show_crop_editor {
             let cfg = self.cached_cfg.clone();
             crop::draw_crop_window(self, ctx, &cfg);
         }
 
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::WINDOW_BG)
-                    .inner_margin(Margin::same(16)),
-            )
-            .show(ctx, |ui| {
-                ui.centered_and_justified(|ui| {
-                    self.draw_preview(ui);
-                });
-            });
+        if self.show_model_picker {
+            self.draw_model_picker_popup(ctx);
+        }
 
-        if ui_animating {
+        if self.show_capture_window {
+            let preview_tex = self.preview_tex;
+            let (bg, chroma) = self.preview_bg_color();
+            let capture_bg = if chroma { bg } else { Color32::TRANSPARENT };
+            let mut open = self.show_capture_window;
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("hoodtuber_capture_output"),
+                egui::ViewportBuilder::default()
+                    .with_title("HoodTuber Output")
+                    .with_inner_size([560.0, 560.0])
+                    .with_min_inner_size([256.0, 256.0])
+                    .with_transparent(!chroma),
+                |ctx, _| {
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        open = false;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(capture_bg))
+                        .show(ctx, |ui| {
+                            if let Some(tex) = preview_tex {
+                                let side = ui.available_width().min(ui.available_height());
+                                ui.centered_and_justified(|ui| {
+                                    ui.add(
+                                        egui::Image::new((tex, egui::vec2(side, side)))
+                                            .fit_to_exact_size(egui::vec2(side, side)),
+                                    );
+                                });
+                            }
+                        });
+                    ctx.request_repaint_after(PREVIEW_UI_INTERVAL);
+                },
+            );
+            self.show_capture_window = open;
+        }
+
+        if ui_animating || self.show_capture_window {
             ctx.request_repaint_after(PREVIEW_UI_INTERVAL);
         }
     }
@@ -1361,16 +1833,22 @@ fn spawn_render_thread(
             );
             loader::activate(&mut res.scene, &loaded_model, &shared, &bridge);
             let mut hotkey_at = Instant::now();
-            let mut snapshots: Vec<mpsc::Sender<Result<Vec<u8>, String>>> = Vec::new();
+            let mut snapshots = Vec::new();
             let mut lights = [0.0f32; 19];
             // What the avatar shows; follows `lights` softly so that changing scenes do not flicker.
             let mut shown_lights = [0.0f32; 19];
             let mut light_time = light_time_constant(&shared.get());
             let mut mouth_goal = 0.0f32;
-            let mut gate = shared.get()["gate"].as_f64().unwrap_or(-45.0) as f32;
+            let initial_cfg = shared.get();
+            let mut gate = initial_cfg["gate"].as_f64().unwrap_or(-45.0) as f32;
+            let mut audio_source_is_mic = initial_cfg["audioSource"] == "mic";
+            let mut audio_source_is_obs = initial_cfg["audioSource"] == "obs";
+            let mut mouth_shapes = initial_cfg["mouthShapes"] == true;
             let mut typing_active = false;
             let mut last_tick = Instant::now();
             let mut fps = 60.0f32;
+            let scale_from = |v: &Value| v["outputScale"].as_u64().unwrap_or(1) as u32;
+            let mut output_scale = scale_from(&shared.get());
 
             while !bridge.shutdown.load(Ordering::Relaxed) {
                 let frame_start = Instant::now();
@@ -1483,21 +1961,39 @@ fn spawn_render_thread(
                             }
                             "settings" => {
                                 anim_cfg = AnimSettings::from_value(&v);
+                                output_scale = scale_from(&v);
                                 light_time = light_time_constant(&v);
                                 gate = v["gate"].as_f64().unwrap_or(-45.0) as f32;
+                                audio_source_is_mic = v["audioSource"] == "mic";
+                                audio_source_is_obs = v["audioSource"] == "obs";
+                                mouth_shapes = v["mouthShapes"] == true;
                             }
                             _ => {}
                         },
                         Err(TryRecvError::Lagged(_)) => {
                             let cfg = shared.get();
                             anim_cfg = AnimSettings::from_value(&cfg);
+                            output_scale = scale_from(&cfg);
                             light_time = light_time_constant(&cfg);
                             gate = cfg["gate"].as_f64().unwrap_or(-45.0) as f32;
+                            audio_source_is_mic = cfg["audioSource"] == "mic";
+                            audio_source_is_obs = cfg["audioSource"] == "obs";
+                            mouth_shapes = cfg["mouthShapes"] == true;
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
 
+                if res.offscreen_tex.width() != OUTPUT_SIZE * output_scale {
+                    match res.set_output_scale(&device, output_scale) {
+                        Ok(()) => *bridge.pending_preview.lock().unwrap() = Some(res.preview_view.clone()),
+                        Err(e) => {
+                            output_scale = res.offscreen_tex.width() / OUTPUT_SIZE;
+                            shared.report(json!({"renderError": e.to_string()}));
+                            let _ = shared.patch(json!({"outputScale": output_scale}), false);
+                        }
+                    }
+                }
                 if let Ok((id, scene)) = rx_scene.try_recv() {
                     res.scene = scene;
                     rig = res.scene.rig.clone();
@@ -1567,21 +2063,28 @@ fn spawn_render_thread(
                     let typing = typing_active && hotkey_at.elapsed() > Duration::from_millis(400);
                     let mut mouth = mouth_goal;
                     let listening = bridge.voice.listening();
-                    // Without an OBS microphone our own capture also opens the mouth.
-                    // With one, OBS stays in charge so that muting there still works.
-                    // Decided per frame on a copy, never stored in the settings.
                     let mut cfg = anim_cfg.clone();
-                    if listening && !cfg.mic_active {
-                        let over = bridge.voice.db() - gate;
-                        mouth = if over > 0.0 {
-                            ((over + 3.0) / 30.0).clamp(0.09, 1.0)
+                    if audio_source_is_mic {
+                        if listening {
+                            let over = bridge.voice.db() - gate;
+                            mouth = if over > 0.0 {
+                                ((over + 3.0) / 30.0).clamp(0.09, 1.0)
+                            } else {
+                                0.0
+                            };
+                            cfg.mic_active = true;
                         } else {
-                            0.0
-                        };
-                        cfg.mic_active = true;
+                            mouth = 0.0;
+                            cfg.mic_active = false;
+                        }
                     }
                     let mut pose = anim.step(dt, &cfg, typing, mouth);
-                    if listening && mouth > 0.0 && pose.mouth > 0.0 {
+                    if (audio_source_is_mic || audio_source_is_obs)
+                        && mouth_shapes
+                        && listening
+                        && mouth > 0.0
+                        && pose.mouth > 0.0
+                    {
                         pose.form = bridge.voice.form() * (pose.mouth * 4.0).min(1.0);
                     }
                     let blend = if light_time > 0.0 {
@@ -1611,7 +2114,7 @@ fn spawn_render_thread(
                     for reply in snapshots.drain(..) {
                         let pixels =
                             crate::engine::offline::read_pixels(&res, &device, &queue);
-                        let _ = reply.send(pixels.map_err(|e| format!("{e:#}")));
+                        let _ = reply.send(pixels.map(|p| (p, res.offscreen_tex.width())).map_err(|e| format!("{e:#}")));
                     }
 
                     let target_fps = bridge.target_fps.load(Ordering::Relaxed).max(1) as u64;

@@ -204,6 +204,83 @@ pub fn action_button(ui: &mut Ui, label: &str, variant: ButtonVariant) -> egui::
     resp
 }
 
+/// Compact dropdown trigger button with a crisp vector chevron so it never
+/// depends on font glyphs for the arrow.
+pub fn dropdown_button(ui: &mut Ui, label: &str, open: bool) -> egui::Response {
+    let font = egui::FontId::proportional(12.0);
+    let fg = if open {
+        theme::ACCENT_TEXT
+    } else {
+        theme::TEXT_PRIMARY
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, fg);
+    let pad_x = 12.0;
+    let chevron_space = 18.0;
+    let width = (galley.size().x + pad_x * 2.0 + chevron_space).max(88.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let fill = if open {
+        theme::ACCENT_TINT
+    } else if resp.hovered() {
+        theme::BG_BUTTON_HOVER
+    } else {
+        theme::BG_BUTTON
+    };
+    let border = if open {
+        theme::ACCENT_BORDER
+    } else if resp.hovered() {
+        theme::ACTIVE_PILL_BORDER
+    } else {
+        theme::CARD_BORDER
+    };
+
+    let p = ui.painter();
+    p.rect(
+        rect,
+        theme::BUTTON_RADIUS,
+        fill,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let text_pos = egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y / 2.0);
+    p.galley(text_pos, galley, fg);
+
+    // Crisp vector chevron pointing up when open, down when closed.
+    let cx = rect.right() - 13.0;
+    let cy = rect.center().y;
+    let chevron = if open {
+        vec![
+            egui::pos2(cx - 3.5, cy + 1.5),
+            egui::pos2(cx, cy - 2.0),
+            egui::pos2(cx + 3.5, cy + 1.5),
+        ]
+    } else {
+        vec![
+            egui::pos2(cx - 3.5, cy - 1.5),
+            egui::pos2(cx, cy + 2.0),
+            egui::pos2(cx + 3.5, cy - 1.5),
+        ]
+    };
+    p.add(egui::Shape::line(
+        chevron,
+        Stroke::new(1.5_f32, if open { theme::ACCENT_TEXT } else { theme::TEXT_SECONDARY }),
+    ));
+
+    resp
+}
+
+#[derive(Clone, Copy)]
+enum TileMark {
+    Check(bool),
+    Radio(bool),
+    Play,
+}
+
 /// One cell of the action grid. All cells share size and layout: a mark on the
 /// left (a tick box for switches, a play triangle for one-shots), the label and
 /// the hotkey. `state` is `Some` for actions that stay on.
@@ -214,19 +291,50 @@ pub fn action_tile(
     hotkey: Option<&str>,
     state: Option<bool>,
 ) -> egui::Response {
+    let mark = match state {
+        Some(on) => TileMark::Check(on),
+        None => TileMark::Play,
+    };
+    grid_tile(ui, width, label, hotkey, mark).on_hover_text(label)
+}
+
+/// One cell of the expression grid, sharing the exact geometry and styling of `action_tile`
+/// with a radio indicator on the left for mutually exclusive expressions.
+pub fn expression_tile(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    hotkey: Option<&str>,
+    selected: bool,
+) -> egui::Response {
+    grid_tile(ui, width, label, hotkey, TileMark::Radio(selected))
+}
+
+fn grid_tile(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    hotkey: Option<&str>,
+    kind: TileMark,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 36.0), Sense::click());
-    let on = state == Some(true);
-    resp.widget_info(|| match state {
-        Some(on) => {
+    let on = matches!(kind, TileMark::Check(true) | TileMark::Radio(true));
+    resp.widget_info(|| match kind {
+        TileMark::Check(on) => {
             egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
         }
-        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label),
+        TileMark::Radio(on) => {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), on, label)
+        }
+        TileMark::Play => egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label),
     });
     let painter = ui.painter();
     let fill = if on {
         theme::ACCENT_TINT
     } else if resp.is_pointer_button_down_on() {
         theme::CARD_BORDER
+    } else if resp.hovered() {
+        theme::BG_BUTTON_HOVER
     } else {
         theme::BG_BUTTON
     };
@@ -248,8 +356,8 @@ pub fn action_tile(
         egui::vec2(15.0, 15.0),
     );
     let at = |x: f32, y: f32| mark.min + egui::vec2(x, y);
-    match state {
-        Some(on) => {
+    match kind {
+        TileMark::Check(on) => {
             let (fill, border) = if on {
                 (theme::ACCENT_FILL, theme::ACCENT_FILL)
             } else {
@@ -269,7 +377,18 @@ pub fn action_tile(
                 ));
             }
         }
-        None => {
+        TileMark::Radio(on) => {
+            let border = if on {
+                theme::ACCENT_FILL
+            } else {
+                theme::TEXT_MUTED
+            };
+            painter.circle_stroke(mark.center(), 6.5, Stroke::new(1.5_f32, border));
+            if on {
+                painter.circle_filled(mark.center(), 3.2, theme::ACCENT_FILL);
+            }
+        }
+        TileMark::Play => {
             painter.add(egui::Shape::convex_polygon(
                 vec![at(4.5, 3.0), at(12.0, 7.5), at(4.5, 12.0)],
                 theme::TEXT_MUTED,
@@ -301,7 +420,7 @@ pub fn action_tile(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text(label)
+    resp
 }
 
 /// Compact pill badge with optional status dot.

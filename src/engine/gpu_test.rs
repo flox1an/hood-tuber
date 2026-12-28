@@ -15,7 +15,7 @@ async fn switch_models() {
                 required_features: Features::PUSH_CONSTANTS,
                 required_limits: Limits {
                     max_push_constant_size: 256,
-                    ..Limits::downlevel_defaults()
+                    ..Limits::downlevel_defaults().using_resolution(adapter.limits())
                 },
                 ..Default::default()
             },
@@ -246,5 +246,30 @@ async fn switch_models() {
     write("avatar.wgsl", b"bad shader");
     assert!(load(&mut gpu, &m).is_err());
     assert!(show(&mut gpu) == composed);
+    // Resize the same live target, including a model change and a return to 1x.
+    // The full-size head and the screen-space floor both need the right scissor.
+    assert!(gpu.set_output_scale(&device, 4).is_err());
+    for model in ["mina-layered", "starlight-layered"] {
+        gpu.reload_model(&device, &queue, &dir(model)).unwrap();
+        let mut baseline = None;
+        for scale in [1, 2, 3, 1] {
+            gpu.set_output_scale(&device, scale).unwrap();
+            let size = OUTPUT_SIZE * scale;
+            let u = AvatarUniforms::from_state(Pose::default(), &gpu.scene.rig, &[0.; 19]);
+            gpu.render_and_publish(&device, &queue, &u);
+            let mut pixels = super::offline::read_pixels(&gpu, &device, &queue).unwrap();
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
+            let count = pixels.chunks_exact(4).filter(|p| p[3] > 127).count();
+            let expected = *baseline.get_or_insert(count) * (scale * scale) as usize;
+            assert!(count.abs_diff(expected) < expected / 100, "{model} at {scale}x");
+            if scale == 2 {
+                let path = folder.join("double.png");
+                super::offline::write_png(&path, &mut pixels, size).unwrap();
+                let reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                    .read_info().unwrap();
+                assert_eq!(reader.info().size(), (size, size));
+            }
+        }
+    }
     std::fs::remove_dir_all(folder).unwrap();
 }

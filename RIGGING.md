@@ -96,7 +96,7 @@ hoodtuber bench    character/<name>
 - Without `pose` the automatic animator runs. Then use `voice` (0–1), `typing`, `expression`, `action` (button label or signal name). Built-in actions need automatic pose.
 - `lights`: 6 RGB triples (left top→bottom, right top→bottom) and intensity.
 - The report lists every PNG with `bounds`, `visiblePixels`, the pose and all node values.
-- PNGs are 1120 × 1120 with straight alpha.
+- PNGs use straight alpha. The optional top-level job field `outputScale` accepts 1 (1120 × 1120, default), 2 (2240 × 2240) or 3 (3360 × 3360). The renderer draws directly into the requested GPU target. Art coordinates and pose inputs stay unchanged.
 - Spring nodes contain time-based idle motion, so compare two poses **at the same frame number in separate jobs**.
 
 A ready-made job: `hoodtuber guide poses.json > poses.json`.
@@ -134,7 +134,7 @@ Getting this wrong costs the most time. There are three spaces.
 |---|---|---|
 | Art | pixels of the 1254 × 1254 source square | `neck` and `face` in `character.json`, cut scripts, shader math `p` |
 | Output UV | 0–1 from the top left of the rendered square | `pivot`, `offset`, `shift`, `bounds` |
-| Render pixels | 1120 × 1120 | rendered PNGs, `bounds` in reports |
+| Render pixels | 1120, 2240 or 3360 per side | rendered PNGs, `bounds` in reports |
 
 The **framing** belongs to the shader, not to the engine:
 
@@ -410,7 +410,7 @@ With `"hz":"2 ctl.hairInertia - 1.3 *"` the default gives 1.3 Hz, the slider at 
 
 #### Keeping the lower edge level
 
-A body layer that rotates also tilts the cut-off lower edge of the art. In a layer shader `in.uv` already turns with the layer, so it cannot mark a fixed floor; the screen position `in.pos.xy` (the picture is 1120 px) can. Starlight Layered cuts below that row and, in `sample_art`, repeats the last row of art so that the rising side still reaches the floor.
+A body layer that rotates also tilts the cut-off lower edge of the art. In a layer shader `in.uv` turns with the layer. Pass the original normalized vertex UV in a separate varying to mark a fixed floor at any render resolution. Starlight Layered cuts below that row and, in `sample_art`, repeats the last row of art so that the rising side still reaches the floor.
 
 Stills do not show motion. Render a job that switches the pose and saves a frame every few steps, and read the node values from the report to see how large the swing is and how long it takes to settle.
 
@@ -723,3 +723,8 @@ Look at, over light, dark and green backgrounds:
 | A button does nothing visible | spring too slow for the event, amplitude a few pixels, or built-in action without a matching package reaction |
 | Ribbons static during head turn | every part near the head needs its share of the turn |
 | `Unknown signal` after adding features | old binary: rebuild and restart |
+
+
+### Mina portrait textures
+
+Run `python3 tools/cut_mina.py` to rebuild the complete character from its plates. The portrait pass in `tools/mina_portrait.py` registers the frontal eye sheet, blink poses, brows, cheeks, mouth and fringe in a shared head space. Each `_hd.png` is a 1254-pixel square centred at (627, 246) in art coordinates. For those layers `params[2]` specifies the covered width in art units (362 for the face, 440 for the cap). The shader converts only the art lookup to local UV. The rim map, pivots, deformation and scissor bounds remain in full-body space.

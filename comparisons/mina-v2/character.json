@@ -1,0 +1,1329 @@
+{
+  "version": 2,
+  "name": "Mina",
+  "keyboard": true,
+  "ambient": true,
+  "armLabel": "Arms",
+  "breathLabel": "Breathing",
+  "actions": [
+    {
+      "label": "Look at camera",
+      "action": "LookAtCamera"
+    },
+    {
+      "label": "Wink",
+      "action": "Wink"
+    },
+    {
+      "label": "Nod yes",
+      "signal": "yes",
+      "duration": 1.5
+    },
+    {
+      "label": "Shrug",
+      "signal": "dunno",
+      "duration": 1.8
+    },
+    {
+      "label": "Hair flip",
+      "signal": "flip",
+      "duration": 1.2,
+      "alternate": true
+    },
+    {
+      "label": "Dance",
+      "signal": "dance",
+      "toggle": true
+    }
+  ],
+  "neck": [
+    627,
+    398
+  ],
+  "face": {
+    "eyes": {
+      "left": [
+        576,
+        271.5
+      ],
+      "right": [
+        676,
+        271.5
+      ],
+      "width": 32
+    },
+    "mouth": {
+      "at": [
+        627,
+        345
+      ],
+      "width": 24,
+      "curve": 3
+    },
+    "skin": "#fde1d2"
+  },
+  "layers": [
+    {
+      "id": "torso",
+      "image": "torso.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        2,
+        0,
+        0,
+        0
+      ],
+      "z": 3,
+      "pivot": [
+        0.5,
+        0.7471
+      ],
+      "rim": "silhouette.png",
+      "signals": [
+        "turn",
+        "shoulders",
+        "lift"
+      ],
+      "deformers": [
+        {
+          "input": "chestShift",
+          "shift": [
+            0.000714,
+            0.0
+          ]
+        },
+        {
+          "input": "hop",
+          "shift": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.2971,
+        0.2657,
+        0.7014,
+        0.8529
+      ]
+    },
+    {
+      "id": "handL",
+      "image": "hand_l.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        6,
+        -1,
+        0,
+        0
+      ],
+      "z": 3,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "handRockL",
+        "handFoldL",
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.1414,
+        0.7729,
+        0.3657,
+        1.0
+      ]
+    },
+    {
+      "id": "handR",
+      "image": "hand_r.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        6,
+        1,
+        0,
+        0
+      ],
+      "z": 3,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "handRockR",
+        "handFoldR",
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.6157,
+        0.7764,
+        0.8579,
+        1.0
+      ]
+    },
+    {
+      "id": "sleeveL",
+      "image": "sleeve_l.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        3,
+        -1,
+        0,
+        0
+      ],
+      "z": 3,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.1614,
+        0.4757,
+        0.4707,
+        1.0
+      ]
+    },
+    {
+      "id": "sleeveR",
+      "image": "sleeve_r.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        3,
+        1,
+        0,
+        0
+      ],
+      "z": 3,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.5286,
+        0.4757,
+        0.8379,
+        1.0
+      ]
+    },
+    {
+      "id": "hips",
+      "image": "hips.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        12,
+        0,
+        0,
+        0
+      ],
+      "z": 0,
+      "signals": [
+        "lift",
+        "shoulders"
+      ],
+      "pivot": [
+        0.5,
+        0.89
+      ],
+      "rim": "silhouette.png",
+      "deformers": [
+        {
+          "input": "hop",
+          "shift": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.2564,
+        0.6407,
+        0.7421,
+        1.0
+      ]
+    },
+    {
+      "id": "jacketBack",
+      "image": "jacket_back.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        13,
+        0,
+        0,
+        0
+      ],
+      "z": -5,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "bounds": [
+        0.2336,
+        0.4871,
+        0.7664,
+        1.0
+      ]
+    },
+    {
+      "id": "skull",
+      "image": "skull_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        4,
+        0,
+        362,
+        0
+      ],
+      "z": 5,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "turn",
+        "pitch",
+        "face",
+        "wink"
+      ],
+      "deformers": [
+        {
+          "input": "turn",
+          "shift": [
+            0.0015,
+            0.0
+          ],
+          "degrees": -5.0
+        },
+        {
+          "input": "tiltOut",
+          "shift": [
+            0.0,
+            0.0
+          ],
+          "degrees": 4.0
+        },
+        {
+          "input": "pitch",
+          "shift": [
+            0.0,
+            0.003
+          ]
+        },
+        {
+          "input": "breath",
+          "shift": [
+            0.0,
+            -0.0015
+          ]
+        },
+        {
+          "input": "lift",
+          "shift": [
+            0.0,
+            0.0
+          ],
+          "degrees": 5.0
+        },
+        {
+          "input": "swish",
+          "shift": [
+            0.0,
+            0.0
+          ],
+          "degrees": 6.0
+        },
+        {
+          "input": "chestYaw",
+          "shift": [
+            0.000321,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.3307,
+        0.0796,
+        0.6672,
+        0.4658
+      ]
+    },
+    {
+      "id": "lidsHalf",
+      "image": "lids_half_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        4,
+        1,
+        362,
+        0
+      ],
+      "z": 6,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "turn",
+        "pitch",
+        "face",
+        "wink"
+      ],
+      "bounds": [
+        0.3524,
+        0.2006,
+        0.6462,
+        0.3928
+      ]
+    },
+    {
+      "id": "lidsClosed",
+      "image": "lids_closed_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        4,
+        2,
+        362,
+        0
+      ],
+      "z": 6,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "turn",
+        "pitch",
+        "face",
+        "wink"
+      ],
+      "bounds": [
+        0.3524,
+        0.2006,
+        0.6462,
+        0.3928
+      ]
+    },
+    {
+      "id": "cap",
+      "image": "cap_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        9,
+        0,
+        440,
+        0
+      ],
+      "z": 7,
+      "pivot": [
+        0.5,
+        0.24
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "face",
+        "trail2"
+      ],
+      "deformers": [
+        {
+          "input": "capLag",
+          "shift": [
+            0.0003,
+            0.0
+          ],
+          "degrees": 0.12
+        },
+        {
+          "input": "capBounce",
+          "shift": [
+            0.0,
+            0.0003
+          ]
+        },
+        {
+          "input": "turn",
+          "shift": [
+            0.001,
+            0.0
+          ]
+        },
+        {
+          "input": "pitch",
+          "shift": [
+            0.0,
+            0.0045
+          ]
+        }
+      ],
+      "bounds": [
+        0.2708,
+        0.0576,
+        0.7257,
+        0.4919
+      ]
+    },
+    {
+      "id": "brows",
+      "image": "brows_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        11,
+        0,
+        362,
+        0
+      ],
+      "z": 6,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "frown",
+        "face",
+        "wink",
+        "pitch"
+      ],
+      "bounds": [
+        0.3559,
+        0.1849,
+        0.6439,
+        0.3565
+      ]
+    },
+    {
+      "id": "hairShadow",
+      "image": "hair_shadow_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        9,
+        0,
+        362,
+        0
+      ],
+      "z": 6,
+      "pivot": [
+        0.5,
+        0.24
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "face",
+        "trail2"
+      ],
+      "deformers": [
+        {
+          "input": "capLag",
+          "shift": [
+            0.0003,
+            0.0
+          ],
+          "degrees": 0.12
+        },
+        {
+          "input": "capBounce",
+          "shift": [
+            0.0,
+            0.0003
+          ]
+        },
+        {
+          "input": "turn",
+          "shift": [
+            0.001,
+            0.0
+          ]
+        },
+        {
+          "input": "pitch",
+          "shift": [
+            0.0,
+            0.0045
+          ]
+        }
+      ],
+      "bounds": [
+        0.3309,
+        0.0798,
+        0.6672,
+        0.4192
+      ]
+    },
+    {
+      "id": "hairL",
+      "image": "hair_l.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        1,
+        -1,
+        0,
+        0
+      ],
+      "z": -10,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "trail1",
+        "trail2",
+        "trail3",
+        "idleHair"
+      ],
+      "deformers": [
+        {
+          "input": "face",
+          "shift": [
+            0.003,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.1843,
+        0.0579,
+        0.6079,
+        0.8671
+      ]
+    },
+    {
+      "id": "hairR",
+      "image": "hair_r.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "z": -10,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "trail1",
+        "trail2",
+        "trail3",
+        "idleHair"
+      ],
+      "deformers": [
+        {
+          "input": "face",
+          "shift": [
+            0.003,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.3921,
+        0.0579,
+        0.805,
+        0.8671
+      ]
+    },
+    {
+      "id": "hairMid",
+      "image": "hair_mid.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        10,
+        0,
+        0,
+        0
+      ],
+      "z": -9,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "trail1",
+        "trail2",
+        "trail3",
+        "idleHair"
+      ],
+      "bounds": [
+        0.2679,
+        0.0579,
+        0.7307,
+        0.5593
+      ]
+    },
+    {
+      "id": "armL",
+      "image": "arm_l.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        3,
+        -1,
+        0,
+        0
+      ],
+      "z": 2,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.1607,
+        0.3479,
+        0.4986,
+        1.0
+      ]
+    },
+    {
+      "id": "armR",
+      "image": "arm_r.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        3,
+        1,
+        0,
+        0
+      ],
+      "z": 2,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "lift",
+        "shoulders"
+      ],
+      "bounds": [
+        0.5,
+        0.3486,
+        0.8386,
+        1.0
+      ]
+    },
+    {
+      "id": "strand",
+      "image": "strand.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        5,
+        0,
+        0,
+        0
+      ],
+      "z": 10,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "cap",
+      "signals": [
+        "lockL",
+        "root",
+        "trail2"
+      ],
+      "deformers": [
+        {
+          "input": "face",
+          "shift": [
+            0.003,
+            0.0
+          ]
+        }
+      ],
+      "bounds": [
+        0.3086,
+        0.1829,
+        0.5307,
+        0.5971
+      ]
+    },
+    {
+      "id": "earrings",
+      "image": "earrings_hd.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        7,
+        0,
+        362,
+        0
+      ],
+      "z": 8,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "skull",
+      "signals": [
+        "chainA",
+        "earRoll",
+        "face",
+        "ringA"
+      ],
+      "bounds": [
+        0.3488,
+        0.2433,
+        0.6538,
+        0.446
+      ],
+      "deformers": [
+        {
+          "input": "pitch",
+          "shift": [
+            0,
+            0.0032
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pendant",
+      "image": "pendant.png",
+      "shader": "avatar.wgsl",
+      "params": [
+        8,
+        0,
+        0,
+        0
+      ],
+      "z": 4,
+      "pivot": [
+        0.5,
+        0.3886
+      ],
+      "rim": "silhouette.png",
+      "parent": "torso",
+      "signals": [
+        "dangle"
+      ],
+      "bounds": [
+        0.365,
+        0.3214,
+        0.6343,
+        0.5714
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "rock",
+      "input": "dance time 5.6 * sin *",
+      "hz": 3.0,
+      "damping": 0.8
+    },
+    {
+      "id": "headBeat",
+      "input": "dance time 5.6 * 1.2 - sin *",
+      "hz": 2.6,
+      "damping": 0.7
+    },
+    {
+      "id": "hop",
+      "input": "dance time 5.6 * sin sq *",
+      "hz": 5.0,
+      "damping": 0.7
+    },
+    {
+      "id": "pumpL",
+      "input": "dance time 5.6 * sin 0 max *",
+      "hz": 0.0
+    },
+    {
+      "id": "pumpR",
+      "input": "dance 0 time 5.6 * sin - 0 max *",
+      "hz": 0.0
+    },
+    {
+      "id": "armL",
+      "input": "left autoArms time 1.26 * -0.9 + sin 0.42 * breath 0.25 * + 0 ? + shrug 0.6 * - pumpL 0.25 * +",
+      "hz": 2.1,
+      "damping": 0.71,
+      "paused": "left"
+    },
+    {
+      "id": "armR",
+      "input": "right autoArms time 1.26 * 0.9 + sin 0.42 * breath 0.25 * + 0 ? + shrug 0.6 * - pumpR 0.25 * +",
+      "hz": 2.1,
+      "damping": 0.71,
+      "paused": "right"
+    },
+    {
+      "id": "turn",
+      "input": "head 0.8 * time 0.23 * sin 0.22 * ctl.sway * 1 contact 0.85 * - * +",
+      "hz": 0.6,
+      "damping": 1.0,
+      "paused": "head"
+    },
+    {
+      "id": "dip",
+      "input": "nod 0.8 * time 0.57 * 1 + sin 0.28 * time 0.23 * sin 0.22 * + ctl.sway * 1 contact 0.85 * - * +",
+      "hz": 1.2,
+      "damping": 1.0,
+      "paused": "nod"
+    },
+    {
+      "id": "tilt",
+      "input": "time 0.31 * sin 0.55 * time 0.17 * 2 + sin 0.4 * + ctl.sway * 1 contact 0.85 * - * head 0.2 * -",
+      "hz": 0.6,
+      "damping": 1.0,
+      "paused": "head -0.2 *"
+    },
+    {
+      "id": "tiltOut",
+      "input": "tilt headBeat 1.4 * -",
+      "hz": 0.0
+    },
+    {
+      "id": "lean",
+      "input": "time 0.27 * 1 + sin 1.25 * ctl.sway * head 0.25 * +",
+      "hz": 0.45,
+      "damping": 1.0,
+      "paused": "head 0.25 *"
+    },
+    {
+      "id": "shrug",
+      "input": "time 0.61 * sin 0.6 * time 0.37 * sin 0.45 * + ctl.sway * breath 0.45 * +",
+      "hz": 0.8,
+      "damping": 1.0
+    },
+    {
+      "id": "root",
+      "input": "turn tiltOut 0.8 * - lean 0.5 * + flip.left 0.9 * + flip.right 0.9 * - rock 0.4 * +",
+      "hz": 2.5,
+      "damping": 0.85,
+      "paused": "turn"
+    },
+    {
+      "id": "flow",
+      "input": "root.v sq 12 min",
+      "hz": 0.35,
+      "damping": 1.0
+    },
+    {
+      "id": "capSway",
+      "input": "root",
+      "hz": 1.6,
+      "damping": 0.5,
+      "paused": "root"
+    },
+    {
+      "id": "capDip",
+      "input": "dip",
+      "hz": 1.9,
+      "damping": 0.5,
+      "paused": "dip"
+    },
+    {
+      "id": "capLag",
+      "input": "capSway root -",
+      "hz": 8.0,
+      "damping": 0.9
+    },
+    {
+      "id": "capBounce",
+      "input": "capDip dip -",
+      "hz": 8.0,
+      "damping": 0.9
+    },
+    {
+      "id": "lockL",
+      "input": "root time 2.63 * 2.9 + sin time 4.13 * 6.67 + sin 0.7 * + flow 0.05 * 0.05 + * +",
+      "hz": 1.25,
+      "damping": 0.5,
+      "paused": "root"
+    },
+    {
+      "id": "swing",
+      "input": "root",
+      "hz": 1.7,
+      "damping": 0.12,
+      "paused": "root"
+    },
+    {
+      "id": "face",
+      "input": "yaw ctl.turn * time 0.41 * sin 0.38 * time 0.17 * 4 + sin 0.3 * + ctl.sway * 1 contact 0.85 * - * +",
+      "hz": 1.6,
+      "damping": 1.0,
+      "paused": "yaw ctl.turn *"
+    },
+    {
+      "id": "frown",
+      "input": "brow dunno 0.9 * + yes 0.3 * + time 0.43 * sin 0.82 - 0 max 4.5 * ctl.sway * 1 contact 0.85 * - * + dance 0.5 * +",
+      "hz": 3.0,
+      "damping": 1.0,
+      "paused": "brow"
+    },
+    {
+      "id": "bob",
+      "input": "yes time 12.5 * sin 0 max *",
+      "hz": 4.0,
+      "damping": 0.8
+    },
+    {
+      "id": "lift",
+      "input": "dunno",
+      "hz": 2.2,
+      "damping": 0.75
+    },
+    {
+      "id": "swish",
+      "input": "flip.left flip.right -",
+      "hz": 1.5,
+      "damping": 0.3
+    },
+    {
+      "id": "pitch",
+      "input": "dip bob 1.6 * +",
+      "hz": 0.0
+    },
+    {
+      "id": "shoulders",
+      "input": "shrug 0.6 * lift 2.2 * + hop 0.6 * +",
+      "hz": 0.0
+    },
+    {
+      "id": "dangle",
+      "input": "swing root -",
+      "hz": 0.0
+    },
+    {
+      "id": "idleHip",
+      "input": "time 0.55 * sin time 0.23 * 2 + sin 0.7 * + ctl.hips * 1 dance - *",
+      "hz": 0.7,
+      "damping": 1.0
+    },
+    {
+      "id": "chestX",
+      "input": "dance time 5.6 * sin * 4 * ctl.groove * lean 2 * +",
+      "hz": 2.6,
+      "damping": 1.0
+    },
+    {
+      "id": "hipX",
+      "input": "0 dance time 5.6 * sin * 7 * ctl.groove * - lean 2 * - idleHip 5 * +",
+      "hz": 1.8,
+      "damping": 1.0
+    },
+    {
+      "id": "chestRoll",
+      "input": "dance time 5.6 * sin * 3 * ctl.groove * lean 0.8 * + idleHip 1.2 * -",
+      "hz": 2.6,
+      "damping": 1.0
+    },
+    {
+      "id": "hipRoll",
+      "input": "0 dance time 5.6 * sin * 6 * ctl.groove * - lean 0.8 * - idleHip 3 * +",
+      "hz": 1.8,
+      "damping": 1.0
+    },
+    {
+      "id": "chestYaw",
+      "input": "face 9 * ctl.body * dance time 5.6 * 0.6 - sin * 3 * ctl.groove * -",
+      "hz": 2.0,
+      "damping": 1.0
+    },
+    {
+      "id": "hipYaw",
+      "input": "face 7 * ctl.body * dance time 5.6 * 0.6 - sin * 5 * ctl.groove * + idleHip 2.5 * +",
+      "hz": 1.8,
+      "damping": 1.0
+    },
+    {
+      "id": "swingL",
+      "input": "armL 0.5 * dance time 5.6 * 0.9 - sin * 1.3 * ctl.groove * + lean 0.35 * -",
+      "hz": 3.0,
+      "damping": 0.6
+    },
+    {
+      "id": "swingR",
+      "input": "armR 0.5 * dance time 5.6 * 0.9 - sin * 1.3 * ctl.groove * - lean 0.35 * +",
+      "hz": 3.0,
+      "damping": 0.6
+    },
+    {
+      "id": "wristL",
+      "input": "swingL time 1.3 * 0.0 + sin 0.35 * ctl.hands * + time 0.47 * 0.0 + sin 0.3 * ctl.hands * +",
+      "hz": 1.5,
+      "damping": 0.24
+    },
+    {
+      "id": "handRockL",
+      "input": "wristL swingL - 1.6 * swingL 0.5 * -",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "handFoldL",
+      "input": "time 0.83 * 0.0 + sin 0.55 - 0 max 1.6 * ctl.hands * dance time 5.6 * 0.0 + sin 0 max 0.7 * * +",
+      "hz": 1.8,
+      "damping": 0.45
+    },
+    {
+      "id": "wristR",
+      "input": "swingR time 1.3 * 2.3 + sin 0.35 * ctl.hands * + time 0.47 * 2.3 + sin 0.3 * ctl.hands * +",
+      "hz": 1.5,
+      "damping": 0.24
+    },
+    {
+      "id": "handRockR",
+      "input": "wristR swingR - 1.6 * swingR 0.5 * -",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "handFoldR",
+      "input": "time 0.83 * 2.3 + sin 0.55 - 0 max 1.6 * ctl.hands * dance time 5.6 * 2.3 + sin 0 max 0.7 * * +",
+      "hz": 1.8,
+      "damping": 0.45
+    },
+    {
+      "id": "elbow",
+      "input": "dance time 2.8 * sin * 0.95 * ctl.elbows * time 0.37 * sin time 0.91 * 1 + sin 0.5 * + 0.22 * ctl.elbows * 1 dance - * +",
+      "hz": 2.0,
+      "damping": 0.7
+    },
+    {
+      "id": "earRoll",
+      "input": "turn -5 * tiltOut 4 * + lift 5 * + swish 6 * +",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "earX",
+      "input": "face 17 * earRoll 1.5 * + chestX + chestRoll 1.5 * + hipX 0.6 * +",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "chainA",
+      "input": "earX",
+      "kind": "pendulum",
+      "hz": "2 ctl.earInertia - 1.5 *",
+      "damping": "ctl.earDamping 0.06 *",
+      "length": 18
+    },
+    {
+      "id": "tipX",
+      "input": "earX chainA sin 14 * +"
+    },
+    {
+      "id": "ringA",
+      "input": "tipX",
+      "kind": "pendulum",
+      "hz": "2 ctl.earInertia - 2.1 *",
+      "damping": "ctl.earDamping 0.05 *",
+      "length": 14
+    },
+    {
+      "id": "headX",
+      "input": "face 8 * chestX + chestRoll 1.5 * + hipX 0.4 * +",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "pull1",
+      "input": "headX earRoll 1.4 * -",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "drag1",
+      "input": "pull1",
+      "kind": "trail",
+      "hz": "2 ctl.hairInertia - 1.3 *",
+      "damping": "ctl.hairDamping"
+    },
+    {
+      "id": "trail1",
+      "input": "drag1 0.26 * ctl.hair * 7 min -7 max"
+    },
+    {
+      "id": "pull2",
+      "input": "headX earRoll 3.5 * -",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "drag2",
+      "input": "pull2",
+      "kind": "trail",
+      "hz": "2 ctl.hairInertia - 1.05 *",
+      "damping": "ctl.hairDamping"
+    },
+    {
+      "id": "trail2",
+      "input": "drag2 0.26 * ctl.hair * 7 min -7 max"
+    },
+    {
+      "id": "pull3",
+      "input": "headX earRoll 5.8 * -",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "drag3",
+      "input": "pull3",
+      "kind": "trail",
+      "hz": "2 ctl.hairInertia - 0.85 *",
+      "damping": "ctl.hairDamping"
+    },
+    {
+      "id": "trail3",
+      "input": "drag3 0.26 * ctl.hair * 7 min -7 max"
+    },
+    {
+      "id": "idleHair",
+      "input": "time 0.9 * sin ctl.hair *",
+      "hz": 0.0,
+      "damping": 1.0
+    },
+    {
+      "id": "chestShift",
+      "input": "chestX chestYaw 0.6 * +",
+      "hz": 0.0,
+      "damping": 1.0
+    }
+  ],
+  "outputs": [
+    "chestX",
+    "chestRoll",
+    "chestYaw",
+    "hipX",
+    "hipRoll",
+    "hipYaw",
+    "swingL",
+    "swingR",
+    "elbow",
+    "turn",
+    "form"
+  ],
+  "controls": [
+    {
+      "id": "hair",
+      "label": "Hair swing",
+      "min": 0.0,
+      "max": 3.0,
+      "default": 1.0
+    },
+    {
+      "id": "sway",
+      "label": "Idle movement",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "turn",
+      "label": "Head turn depth",
+      "min": 0.0,
+      "max": 1.5,
+      "default": 1.0
+    },
+    {
+      "id": "groove",
+      "label": "Dance moves",
+      "min": 0.0,
+      "max": 1.6,
+      "default": 1.0
+    },
+    {
+      "id": "body",
+      "label": "Body turn",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "hips",
+      "label": "Hip sway",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "hands",
+      "label": "Hand motion",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.0
+    },
+    {
+      "id": "elbows",
+      "label": "Elbow bend",
+      "min": 0.0,
+      "max": 1.5,
+      "default": 1.0
+    },
+    {
+      "id": "hairInertia",
+      "label": "Hair inertia",
+      "min": 0.4,
+      "max": 1.6,
+      "default": 1
+    },
+    {
+      "id": "hairDamping",
+      "label": "Hair damping",
+      "min": 1,
+      "max": 2,
+      "default": 1
+    },
+    {
+      "id": "earInertia",
+      "label": "Earring inertia",
+      "min": 0.4,
+      "max": 1.6,
+      "default": 1
+    },
+    {
+      "id": "earDamping",
+      "label": "Earring damping",
+      "min": 0.5,
+      "max": 8,
+      "default": 1
+    }
+  ],
+  "description": "Layered streamer with long dark hair, jacket and denim shorts.",
+  "icon": "icon.png"
+}

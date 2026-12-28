@@ -1,7 +1,10 @@
-use crate::ui::{
-    draw_mic_meter, theme,
-    widgets::{self, BadgeTone, ButtonVariant},
-    HoodTuberApp,
+use crate::{
+    platform,
+    ui::{
+        theme,
+        widgets::{self, BadgeTone, ButtonVariant},
+        HoodTuberApp,
+    },
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use serde_json::{json, Value};
@@ -9,7 +12,21 @@ use serde_json::{json, Value};
 pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, status: &Value) {
     let step = app.wizard_step;
     let connected = status["connected"] == true;
+    let audio_source = cfg["audioSource"].as_str().unwrap_or("off");
     let mic = cfg["mic"].as_str().unwrap_or("");
+    let mic_device = cfg["micDevice"].as_str().unwrap_or("");
+    let audio_configured = match audio_source {
+        "obs" => !mic.is_empty(),
+        "mic" => true,
+        _ => false,
+    };
+    let audio_label = match audio_source {
+        "obs" if !mic.is_empty() => format!("OBS · {mic}"),
+        "obs" => "OBS (no input selected)".to_owned(),
+        "mic" if !mic_device.is_empty() => format!("Mic · {mic_device}"),
+        "mic" => "System default microphone".to_owned(),
+        _ => "Optional".to_owned(),
+    };
     let src = cfg["obsSource"].as_str().unwrap_or("");
 
     widgets::pane_header(
@@ -30,7 +47,7 @@ pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, 
                 for (idx, label, done) in [
                     (1u8, "1. OBS", connected),
                     (2u8, "2. Source", app.bridge_has_syphon()),
-                    (3u8, "3. Mic", !mic.is_empty()),
+                    (3u8, "3. Audio", audio_configured),
                     (4u8, "4. Light", !src.is_empty()),
                     (5u8, "5. Done", false),
                 ] {
@@ -84,9 +101,21 @@ pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, 
                 app.draw_tab_obs_inner(ui, cfg, status, false);
             }
             2 => {
-                widgets::section_card(ui, Some("Add Syphon Output to OBS"), |ui| {
+                let heading = format!("Add {} Output to OBS", platform::output_name());
+                let body = if cfg!(target_os = "windows") {
+                    "OBS displays the transparent DirectX 12 texture directly from your GPU via the OBS Spout2 plugin. Choose the resolution in Setup → App."
+                } else if cfg!(target_os = "linux") {
+                    "Choose Window Capture (stock OBS on Wayland/X11) or obs-vkcapture (zero-copy Vulkan DMA-BUF), and open the clean \"HoodTuber Output\" window below."
+                } else {
+                    "OBS displays the transparent Metal texture directly from your GPU. Choose the resolution in Setup → App."
+                };
+                let callout = format!(
+                    "Connect to OBS in Step 1 to enable one-click {} source creation.",
+                    platform::output_name()
+                );
+                widgets::section_card(ui, Some(&heading), |ui| {
                     ui.label(
-                        RichText::new("OBS displays the transparent 1120 × 1120 Metal texture directly from your GPU — zero browser overhead.")
+                        RichText::new(body)
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
@@ -94,27 +123,19 @@ pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, 
                     if connected {
                         app.draw_tab_obs_inner(ui, cfg, status, true);
                     } else {
-                        widgets::callout(
-                            ui,
-                            BadgeTone::Amber,
-                            "Connect to OBS in Step 1 to enable one-click Syphon source creation.",
-                        );
+                        widgets::callout(ui, BadgeTone::Amber, &callout);
                     }
                 });
             }
             3 => {
-                widgets::section_card(ui, Some("Microphone Lip-Sync"), |ui| {
+                widgets::section_card(ui, Some("Audio Lip-Sync"), |ui| {
                     ui.label(
-                        RichText::new("Reads your live volume meter straight from the OBS mixer. Your audio stays untouched inside OBS.")
+                        RichText::new("Choose an OBS mixer input, a local microphone, or no input at all.")
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
                 });
                 app.draw_tab_mic_inner(ui, cfg, status);
-                let db = app.cached_db_value();
-                let gate = cfg["gate"].as_i64().unwrap_or(-45) as f32;
-                ui.add_space(4.0);
-                draw_mic_meter(ui, db, gate);
             }
             4 => {
                 widgets::section_card(ui, Some("Ambient Rim Lighting"), |ui| {
@@ -135,9 +156,9 @@ pub fn draw_setup_guide(app: &mut HoodTuberApp, ui: &mut egui::Ui, cfg: &Value, 
                             if connected { "Connected" } else { "Optional" },
                         ),
                         (
-                            "Microphone",
-                            !mic.is_empty(),
-                            if mic.is_empty() { "Optional" } else { mic },
+                            "Audio",
+                            audio_configured,
+                            audio_label.as_str(),
                         ),
                         (
                             "Ambient Light",

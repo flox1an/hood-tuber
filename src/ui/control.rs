@@ -6,10 +6,13 @@ use crate::{cli::socket_path, models};
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui;
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+#[cfg(windows)]
+use uds_windows::UnixListener;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
     sync::{atomic::Ordering, mpsc, Arc},
     thread,
     time::{Duration, Instant},
@@ -34,9 +37,11 @@ pub(super) fn spawn(
     let path = socket_path(&shared.file);
     // The instance lock is ours, so a socket left behind by an earlier run is stale.
     let _ = fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path)
-        .and_then(|l| fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map(|()| l))
-    {
+    let bind_result = UnixListener::bind(&path);
+    #[cfg(unix)]
+    let bind_result = bind_result
+        .and_then(|l| fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map(|()| l));
+    let listener = match bind_result {
         Ok(l) => l,
         Err(error) => {
             eprintln!("Command line control is unavailable: {error}");
@@ -100,10 +105,10 @@ impl Server {
             "snapshot" => {
                 let (tx, rx) = mpsc::channel();
                 self.ask(RenderMsg::Snapshot(tx))?;
-                let mut pixels = self.answer(rx)?.map_err(|e| anyhow!(e))?;
+                let (mut pixels, size) = self.answer(rx)?.map_err(|e| anyhow!(e))?;
                 // Written beside the settings; the caller copies it where it wants it.
                 let file = self.shared.file.with_file_name("snapshot.png");
-                offline::write_png(&file, &mut pixels)?;
+                offline::write_png(&file, &mut pixels, size)?;
                 Ok(json!({"ok":true,"file":file}))
             }
             other => bail!("Unknown command {other}"),

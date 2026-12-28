@@ -1,16 +1,15 @@
-use crate::Shared;
 use anyhow::{bail, Result};
-use std::{process::Command, time::Duration};
+use std::process::Command;
 
-pub fn read() -> Result<String> {
+pub fn read_password() -> Result<String> {
     bail!("Credential storage is not yet implemented on this platform")
 }
 
-pub fn save(_key: &str) -> Result<()> {
+pub fn save_password(_key: &str) -> Result<()> {
     bail!("Credential storage is not yet implemented on this platform")
 }
 
-pub fn forget() -> Result<()> {
+pub fn forget_password() -> Result<()> {
     Ok(())
 }
 
@@ -26,8 +25,6 @@ pub fn autostart(_enabled: bool) -> Result<()> {
     bail!("Launch at login is not yet implemented on this platform")
 }
 
-pub async fn typing(_a: Shared) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-    }
+pub fn key_pressed_recently() -> bool {
+    false
 }

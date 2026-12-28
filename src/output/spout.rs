@@ -2,6 +2,7 @@
 //! Works directly with OBS's `obs-spout2-plugin` (`spout_capture`) with zero C++ SDK dependency.
 
 use super::AvatarOutput;
+use crate::engine::gpu::Gpu;
 use anyhow::{anyhow, Result};
 use eframe::wgpu;
 use std::ffi::CString;
@@ -136,9 +137,7 @@ impl Drop for NamedMutex {
 }
 
 pub struct SpoutOutput {
-    pub sender_name: String,
-    active: bool,
-    last_error: String,
+    sender_name: String,
     d3d11_device: Option<ID3D11Device>,
     d3d11_ctx: Option<ID3D11DeviceContext>,
     d3d11_on_12: Option<ID3D11On12Device>,
@@ -154,14 +153,11 @@ pub struct SpoutOutput {
 
 // Safety: SpoutOutput is only driven from the render thread via &mut.
 unsafe impl Send for SpoutOutput {}
-unsafe impl Sync for SpoutOutput {}
 
 impl SpoutOutput {
     pub fn new(sender_name: impl Into<String>) -> Self {
         Self {
             sender_name: sender_name.into(),
-            active: false,
-            last_error: String::new(),
             d3d11_device: None,
             d3d11_ctx: None,
             d3d11_on_12: None,
@@ -174,19 +170,6 @@ impl SpoutOutput {
             access_mutex: None,
             registered: false,
         }
-    }
-
-    pub fn init(&mut self, device: &wgpu::Device) -> Result<()> {
-        self.ensure_device(device)
-    }
-
-    pub fn has_clients(&self) -> bool {
-        self.active && self.registered
-    }
-
-    #[allow(dead_code)]
-    pub fn last_error(&self) -> &str {
-        &self.last_error
     }
 
     fn ensure_device(&mut self, device: &wgpu::Device) -> Result<()> {
@@ -235,8 +218,6 @@ impl SpoutOutput {
         self.d3d11_device = Some(d3d11_dev);
         self.d3d11_ctx = Some(d3d11_ctx);
         self.d3d11_on_12 = Some(d3d11_on_12);
-        self.active = true;
-        self.last_error.clear();
         Ok(())
     }
 
@@ -393,6 +374,7 @@ impl SpoutOutput {
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
+            StructureByteStride: 0,
         };
         let d3d12_res_unk: IUnknown = d3d12_res.cast()?;
         let mut wrapped: Option<ID3D11Resource> = None;
@@ -412,31 +394,17 @@ impl SpoutOutput {
 }
 
 impl AvatarOutput for SpoutOutput {
-    fn name(&self) -> &'static str {
-        "Spout2 (Windows)"
+    fn start(&mut self, gpu: &Gpu) -> Result<()> {
+        self.ensure_device(&gpu.device)
     }
-    fn start(&mut self) -> Result<()> {
-        self.active = true;
-        Ok(())
+    /// Spout senders cannot see their receivers, so a registered one counts as watched.
+    fn has_clients(&self) -> bool {
+        self.registered
     }
-    fn publish(
-        &mut self,
-        device: &wgpu::Device,
-        _queue: &wgpu::Queue,
-        texture: &wgpu::Texture,
-    ) -> Result<()> {
-        if let Err(e) = self.ensure_device(device) {
-            self.last_error = e.to_string();
-            return Err(e);
-        }
-        if let Err(e) = self.ensure_shared_texture(texture.width(), texture.height()) {
-            self.last_error = e.to_string();
-            return Err(e);
-        }
-        if let Err(e) = self.ensure_wrapped_source(texture) {
-            self.last_error = e.to_string();
-            return Err(e);
-        }
+    fn publish(&mut self, gpu: &Gpu, texture: &wgpu::Texture) -> Result<()> {
+        self.ensure_device(&gpu.device)?;
+        self.ensure_shared_texture(texture.width(), texture.height())?;
+        self.ensure_wrapped_source(texture)?;
 
         let (Some(d3d11_on_12), Some(d3d11_ctx), Some(shared_res), Some(wrapped), Some(mutex)) = (
             self.d3d11_on_12.as_ref(),
@@ -460,26 +428,12 @@ impl AvatarOutput for SpoutOutput {
         }
         Ok(())
     }
-    fn stop(&mut self) {
-        self.active = false;
-        if self.registered {
-            self.unregister_sender_name();
-            self.registered = false;
-        }
-        self.wrapped_src = None;
-        self.wrapped_src_ptr = 0;
-        self.shared_res = None;
-        self.shared_tex = None;
-        self.sender_map = None;
-        self.access_mutex = None;
-        self.d3d11_on_12 = None;
-        self.d3d11_ctx = None;
-        self.d3d11_device = None;
-    }
 }
 
 impl Drop for SpoutOutput {
     fn drop(&mut self) {
-        self.stop();
+        if self.registered {
+            self.unregister_sender_name();
+        }
     }
 }

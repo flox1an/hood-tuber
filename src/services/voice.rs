@@ -1,9 +1,8 @@
 //! Optional microphone analysis for mouth shapes. OBS only reports levels, so
 //! telling an O from an I needs the audio itself. Nothing is stored or sent.
 
-use crate::Shared;
+use crate::{settings::{AudioSource, Settings}, state::Shared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use serde_json::json;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -180,76 +179,85 @@ fn list() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Keeps a capture stream alive only while mouth shapes are switched on. The
-/// stream is not `Send`, so it lives on this thread.
-pub fn spawn(shared: Shared, voice: Arc<Voice>) {
-    thread::spawn(move || {
-        let mut stream: Option<cpal::Stream> = None;
-        let mut current: Option<String> = None;
-        let mut opened = Instant::now();
-        let mut heard = false;
-        let mut listed = Instant::now() - Duration::from_secs(60);
-        let mut frames = 0;
-        let mut alive = Instant::now();
-        let mut retry: Option<Instant> = None;
-        loop {
-            let cfg = shared.get();
-            let wanted = (cfg["audioSource"] == "mic"
-                || (cfg["audioSource"] == "obs" && cfg["mouthShapes"] == true))
-                .then(|| cfg["micDevice"].as_str().unwrap_or("").to_owned());
-            if listed.elapsed() > Duration::from_secs(5) {
-                *voice.devices.lock().unwrap() = list();
-                listed = Instant::now();
-            }
-            // An unplugged device just stops delivering; retry that and failed opens.
-            let seen = voice.frames.load(Ordering::Relaxed);
-            if seen != frames || stream.is_none() {
-                frames = seen;
-                alive = Instant::now();
-            }
-            if alive.elapsed() > Duration::from_secs(2) {
-                current = None;
-                alive = Instant::now();
-            }
-            if retry.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
-                current = None;
-                retry = None;
-            }
-            if wanted != current {
-                stream = None;
-                voice.listening.store(false, Ordering::Relaxed);
-                voice.set(0.0, -100.0);
-                let mut state = String::new();
-                if let Some(device) = &wanted {
-                    match open(&voice, device) {
-                        Ok((s, name)) => {
-                            stream = Some(s);
-                            voice.listening.store(true, Ordering::Relaxed);
-                            state = format!("Listening · {name}");
-                        }
-                        Err(e) => {
-                            state = e.to_string();
-                            retry = Some(Instant::now());
-                        }
-                    }
-                }
-                shared.report(json!({ "voiceState": state }));
-                current = wanted;
-                opened = Instant::now();
-                heard = false;
-            }
-            // macOS answers a denied permission with silence, not with an error.
-            if stream.is_some() && !heard {
-                if voice.db() > -90.0 {
-                    heard = true;
-                } else if opened.elapsed() > Duration::from_secs(3) {
-                    shared.report(json!({"voiceState":"No signal · allow microphone access in System Settings → Privacy"}));
-                    heard = true;
-                }
-            }
-            thread::sleep(Duration::from_millis(300));
+/// The microphone the settings ask for; `None` to leave all of them alone.
+fn wanted(s: &Settings) -> Option<String> {
+    let needed = match s.audio_source {
+        AudioSource::Mic => true,
+        AudioSource::Obs => s.mouth_shapes,
+        AudioSource::Off => false,
+    };
+    needed.then(|| s.mic_device.clone())
+}
+
+/// Keeps a capture stream alive only while the settings need one. The stream
+/// is not `Send`, so it lives on this thread.
+pub fn spawn(state: Shared) -> Arc<Voice> {
+    let voice = Arc::new(Voice::default());
+    let shared = voice.clone();
+    thread::spawn(move || run(&state, &shared));
+    voice
+}
+
+fn run(state: &Shared, voice: &Arc<Voice>) {
+    let report = |text: String| {
+        state.status.update(|s| s.voice = text);
+    };
+    let mut stream: Option<cpal::Stream> = None;
+    let mut current: Option<String> = None;
+    let mut opened = Instant::now();
+    let mut heard = false;
+    let mut listed: Option<Instant> = None;
+    let mut frames = 0;
+    let mut alive = Instant::now();
+    let mut retry: Option<Instant> = None;
+    loop {
+        let wanted = wanted(&state.settings.get());
+        // The list is offered only where a microphone is in use.
+        if wanted.is_some() && listed.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+            *voice.devices.lock().unwrap() = list();
+            listed = Some(Instant::now());
         }
-    });
+        // An unplugged device just stops delivering; retry that and failed opens.
+        let seen = voice.frames.load(Ordering::Relaxed);
+        if seen != frames || stream.is_none() {
+            frames = seen;
+            alive = Instant::now();
+        }
+        let silent = alive.elapsed() > Duration::from_secs(2);
+        let again = retry.is_some_and(|at| at.elapsed() > Duration::from_secs(3));
+        if wanted != current || silent || again {
+            retry = None;
+            alive = Instant::now();
+            stream = None;
+            voice.listening.store(false, Ordering::Relaxed);
+            voice.set(0.0, -100.0);
+            match wanted.as_ref().map(|device| open(voice, device)) {
+                Some(Ok((s, name))) => {
+                    stream = Some(s);
+                    voice.listening.store(true, Ordering::Relaxed);
+                    report(format!("Listening · {name}"));
+                }
+                Some(Err(e)) => {
+                    report(e.to_string());
+                    retry = Some(Instant::now());
+                }
+                None => report(String::new()),
+            }
+            current = wanted;
+            opened = Instant::now();
+            heard = false;
+        }
+        // macOS answers a denied permission with silence, not with an error.
+        if stream.is_some() && !heard {
+            if voice.db() > -90.0 {
+                heard = true;
+            } else if opened.elapsed() > Duration::from_secs(3) {
+                report("No signal · allow microphone access in System Settings → Privacy".into());
+                heard = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
 }
 
 #[cfg(test)]

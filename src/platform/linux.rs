@@ -4,14 +4,12 @@
 //! - File/URL opening via `xdg-open`
 //! - Display server & `obs-vkcapture` environment detection
 
-use crate::Shared;
 use anyhow::{anyhow, bail, Result};
 use std::{
     env, fs,
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
-    time::Duration,
 };
 
 const SERVICE: &str = "local.hoodtuber.obs";
@@ -30,7 +28,7 @@ pub fn vkcapture_env_active() -> bool {
         .unwrap_or(false)
 }
 
-pub fn read() -> Result<String> {
+pub fn read_password() -> Result<String> {
     let out = Command::new("secret-tool")
         .args(["lookup", "service", SERVICE, "account", ACCOUNT])
         .output()
@@ -41,7 +39,7 @@ pub fn read() -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim_end_matches(&['\r', '\n'][..]).to_owned())
 }
 
-pub fn save(key: &str) -> Result<()> {
+pub fn save_password(key: &str) -> Result<()> {
     let mut child = Command::new("secret-tool")
         .args([
             "store",
@@ -66,7 +64,7 @@ pub fn save(key: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn forget() -> Result<()> {
+pub fn forget_password() -> Result<()> {
     let _ = Command::new("secret-tool")
         .args(["clear", "service", SERVICE, "account", ACCOUNT])
         .status();
@@ -115,10 +113,7 @@ pub fn autostart(enabled: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn typing(_a: Shared) {
-    // Global keyboard idle polling is restricted on Wayland compositors by design.
-    // Simulated typing ("demo") and "off" work identically on all Linux desktops.
-    loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-    }
+/// Wayland compositors do not tell programs about keys meant for others.
+pub fn key_pressed_recently() -> bool {
+    false
 }

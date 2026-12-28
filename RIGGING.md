@@ -456,7 +456,7 @@ u.hair, u.body     outputs 1–8
 placement.params   the layer's params placement.signals  the layer's signals
 ```
 
-The usual pattern is one shader for all layers, branching on `params[0]`:
+The usual pattern is one shader for all layers, branching on `params[0]`. The renderer compiles it for each layer with its `params` filled in and leaves out the branches a layer never takes, so parts do not slow each other down. Return as soon as `sample_art` finds an empty pixel (`c.a <= 0.0`) and compute shadows and paint only after that: most of a layer is empty.
 
 ```wgsl
 let kind = i32(placement.params.x + 0.5);
@@ -620,7 +620,7 @@ Check every layer **alone** on a flat background: no foreign pixels (lashes in t
 | a part to follow another | `parent` |
 | something in front of / behind | `z` |
 | bending, squash, curl stretch, sleeve hem | package shader with soft weights |
-| motion strength painted per pixel | `mask` (grayscale PNG; view it in Studio → Rig) |
+| motion strength painted per pixel | `mask` (grayscale PNG; view it in Studio) |
 | hide a region | `clip` |
 | delayed, swinging motion | spring `nodes`, chained for waves |
 | a button | `actions` with `signal` |
@@ -631,7 +631,7 @@ Check every layer **alone** on a flat background: no foreign pixels (lashes in t
 | typing reaction | `keyboard: true`, `left`/`right` signals |
 | a new input or operator | requires a Rust change in `src/engine/` |
 
-**Studio → Rig** is read-only: it shows each layer with its pivot and masks, plus bindings, face landmarks, springs and actions. All authoring happens in the files.
+**Studio** is read-only: it shows each layer with its pivot and masks, plus bindings, face landmarks, springs and actions. All authoring happens in the files.
 
 No character-specific logic goes into Rust. If something cannot be expressed in the package, add a generic, documented capability.
 

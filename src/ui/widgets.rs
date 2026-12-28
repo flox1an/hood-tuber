@@ -1,9 +1,10 @@
-//! Reusable UI primitives modeled after NosTube Native (`ui_controls.rs`,
-//! `components/primitives/`, and `settings_ui/widgets.rs`).
-#![allow(dead_code)]
+//! Building blocks of the window. They know nothing about the program: values
+//! go in, and a change comes back as `Some`.
+//! Modeled after NosTube Native.
 
 use crate::ui::theme;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui};
+use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -100,13 +101,31 @@ pub fn setting_row(
     });
 }
 
+/// A setting whose control is too wide to stand beside its description.
+pub fn choice_row(ui: &mut Ui, title: &str, description: &str, add_control: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        setting_row(ui, title, Some(description), |_| {});
+        add_control(ui);
+    });
+}
+
 /// Authentic macOS-style 36×20 pill toggle switch matching NosTube Native.
-pub fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> egui::Response {
+pub fn toggle_switch(ui: &mut Ui, label: &str, checked: &mut bool) -> egui::Response {
     let desired = egui::vec2(36.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click());
     if response.clicked() {
         *checked = !*checked;
         response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, label)
+    });
+    if response.has_focus() {
+        let ring = Stroke::new(1.5_f32, theme::ACCENT_TEXT);
+        let around = rect.expand(2.0);
+        ui.painter()
+            .rect_stroke(around, CornerRadius::same(12), ring, egui::StrokeKind::Outside);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -141,6 +160,166 @@ pub fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> egui::Response {
     };
     p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.5, Color32::WHITE);
     response
+}
+
+/// A setting that is on or off. Returns the new value when it changes.
+pub fn toggle_row(ui: &mut Ui, title: &str, description: Option<&str>, on: bool) -> Option<bool> {
+    let mut value = on;
+    let mut changed = false;
+    setting_row(ui, title, description, |ui| {
+        changed = toggle_switch(ui, title, &mut value).changed();
+    });
+    changed.then_some(value)
+}
+
+/// A slider with its label. Returns the new value when it moves.
+pub fn slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    label: &str,
+    value: N,
+    range: RangeInclusive<N>,
+) -> Option<N> {
+    let mut value = value;
+    ui.add(egui::Slider::new(&mut value, range).text(label))
+        .changed()
+        .then_some(value)
+}
+
+/// Picks one name from a list, or none. An empty string stands for none.
+pub fn name_picker<'a>(
+    ui: &mut Ui,
+    id: &str,
+    none: &str,
+    current: &str,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Option<String> {
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id)
+        .width((ui.available_width() - 8.0).clamp(160.0, 320.0))
+        .selected_text(if current.is_empty() { none } else { current })
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_empty(), none).clicked() {
+                picked = Some(String::new());
+            }
+            for name in names {
+                if ui.selectable_label(current == name, name).clicked() {
+                    picked = Some(name.clone());
+                }
+            }
+        });
+    picked.filter(|name| name != current)
+}
+
+/// One line of text; the hint is paler than what somebody typed.
+pub fn text_field<'a>(text: &'a mut String, hint: &str) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .hint_text(RichText::new(hint).color(theme::TEXT_MUTED))
+        .margin(Margin::symmetric(8, 6))
+}
+
+/// A text setting. `draft` holds the text while somebody types; the new text is
+/// returned once, when the field is left or Enter is pressed.
+pub fn text_setting(ui: &mut Ui, draft: &mut Option<String>, current: &str) -> Option<String> {
+    let mut text = draft.take().unwrap_or_else(|| current.to_owned());
+    let response = ui.add(text_field(&mut text, ""));
+    if response.has_focus() {
+        *draft = Some(text);
+        return None;
+    }
+    (response.lost_focus() && text != current).then_some(text)
+}
+
+/// Small label above a field.
+pub fn field_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(theme::TEXT_SECONDARY));
+}
+
+/// Explaining text below or beside a setting.
+pub fn note(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.5).color(theme::TEXT_SECONDARY));
+}
+
+/// Tiles of equal width, two or three to a row, whatever their labels.
+pub fn tile_grid<T>(
+    ui: &mut Ui,
+    id: &str,
+    items: impl IntoIterator<Item = T>,
+    mut tile: impl FnMut(&mut Ui, f32, T),
+) {
+    let gap = 6.0;
+    let width = ui.available_width();
+    let columns = if width >= 480.0 { 3 } else { 2 };
+    let cell = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+    egui::Grid::new(id)
+        .spacing(egui::vec2(gap, gap))
+        .min_col_width(cell)
+        .show(ui, |ui| {
+            for (i, item) in items.into_iter().enumerate() {
+                tile(ui, cell, item);
+                if (i + 1) % columns == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+}
+
+/// A small choice with a color in front of it.
+pub fn swatch_chip(ui: &mut Ui, label: &str, swatch: Color32, active: bool) -> egui::Response {
+    let (fill, edge, text) = if active {
+        (theme::CONTROL_PILL_BG, theme::ACCENT_FILL, theme::TEXT_PRIMARY)
+    } else {
+        (theme::CONTROL_TRACK_BG, theme::CARD_BORDER, theme::TEXT_SECONDARY)
+    };
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, edge))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                let edge = Stroke::new(1.0_f32, Color32::from_white_alpha(60));
+                ui.painter().circle(dot.center(), 5.0, swatch, edge);
+                ui.label(RichText::new(label).size(11.5).strong().color(text));
+            });
+        })
+        .response
+        .interact(Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), active, label)
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// Level of a microphone with the thresholds that open and close the mouth.
+pub fn level_meter(ui: &mut Ui, db: f32, open_db: f32, hysteresis: f32) {
+    const LOWEST: f32 = -70.0;
+    let width = ui.available_width().clamp(140.0, 420.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 14.0), Sense::hover());
+    let x = |db: f32| rect.left() + rect.width() * (1.0 - db / LOWEST).clamp(0.0, 1.0);
+    let until = |left: f32, right: f32| {
+        egui::Rect::from_min_max(
+            egui::pos2(left, rect.top()),
+            egui::pos2(right, rect.bottom()),
+        )
+    };
+    let round = CornerRadius::same(7);
+    let (open, close) = (x(open_db), x(open_db - hysteresis));
+    let p = ui.painter();
+    p.rect_filled(rect, round, theme::INPUT_BG);
+    if x(db) > rect.left() {
+        p.rect_filled(until(rect.left(), x(db)), round, theme::SUCCESS);
+    }
+    p.rect_filled(until(close, open), 0.0, theme::ACCENT_TINT);
+    for (x, color) in [(close, theme::AMBER), (open, theme::ACCENT_TEXT)] {
+        p.vline(x, rect.y_range(), Stroke::new(2.0_f32, color));
+    }
+    let edge = Stroke::new(1.0_f32, theme::CARD_BORDER);
+    p.rect_stroke(rect, round, edge, egui::StrokeKind::Inside);
 }
 
 /// macOS / Hex-style segmented control with a raised active pill on a dark track.
@@ -423,6 +602,12 @@ fn grid_tile(
     resp
 }
 
+/// Colored point that stands for a state.
+pub fn dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.0, color);
+}
+
 /// Compact pill badge with optional status dot.
 pub fn badge(ui: &mut Ui, tone: BadgeTone, label: &str, with_dot: bool) {
     let (bg, fg, dot) = match tone {
@@ -440,8 +625,7 @@ pub fn badge(ui: &mut Ui, tone: BadgeTone, label: &str, with_dot: bool) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 if with_dot {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.0, dot);
+                    self::dot(ui, dot);
                 }
                 ui.label(RichText::new(label).size(11.0).strong().color(fg));
             });

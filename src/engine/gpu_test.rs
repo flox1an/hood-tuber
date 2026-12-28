@@ -1,61 +1,47 @@
-use super::{animation::Pose, renderer::*};
-use crate::models;
+use super::{animation::Pose, gpu::Gpu, renderer::*};
+use crate::{data::DataDir, library::Library, settings::{Settings, TypingMode}};
 use eframe::wgpu::*;
 
-#[tokio::test]
+/// Moves only the rig, with uniforms that may show another pose.
+fn apply(scene: &mut Scene, u: &mut AvatarUniforms, p: Pose, dt: f32, running: bool, auto: bool) {
+    let manifest = scene.manifest.clone();
+    scene.graph.apply(&manifest, u, p, dt, running, auto);
+}
+
+#[test]
 #[ignore = "Requires a GPU with push constants"]
-async fn switch_models() {
-    let adapter = Instance::default()
-        .request_adapter(&Default::default())
-        .await
-        .unwrap();
-    let (device, queue) = adapter
-        .request_device(
-            &DeviceDescriptor {
-                required_features: Features::PUSH_CONSTANTS,
-                required_limits: Limits {
-                    max_push_constant_size: 256,
-                    ..Limits::downlevel_defaults().using_resolution(adapter.limits())
-                },
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .unwrap();
+fn switch_models() {
+    let (context, _) = Gpu::headless().unwrap();
     let folder = std::env::temp_dir().join(format!("avatar-test-{}", std::process::id()));
-    let file = folder.join("settings.json");
     let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("character");
     std::fs::create_dir_all(&folder).unwrap();
-    models::seed(&shipped, &file).unwrap();
-    let dir = |id| models::folder(&file, id).unwrap();
-    let mut gpu = AvatarGpuResources::new(&device, &queue, &dir("hoodie")).unwrap();
+    let library = Library::new(DataDir::new(&folder), Some(shipped.clone()));
+    library.seed().unwrap();
+    let dir = |id| library.folder(id).unwrap();
+    let mut gpu = AvatarGpuResources::new(context, &dir("hoodie"), None).unwrap();
     let mut neutral = Vec::new();
     let mut original = Vec::new();
     let mut anim = super::animation::AnimationEngine::default();
-    let mut settings = crate::config::defaults();
+    let settings = Settings { typing: TypingMode::Demo, ..Default::default() };
     let mut movie = std::env::var_os("POSE_RAW").map(|path| std::fs::File::create(path).unwrap());
     let frames = if movie.is_some() { 240 } else { 0 };
     let mut resting = Vec::new();
     let panda_movie = std::env::var_os("PANDA_PREVIEW").is_some();
-    if panda_movie {
-        settings["model"] = "panda".into();
-    }
-    let mut cfg = super::animation::AnimSettings::from_value(&settings);
+    let mut cfg = super::animation::AnimSettings::from(&settings);
     cfg.accepts_typing = !panda_movie;
     for frame in 0..11 + frames {
         let i = frame.min(11);
         let is_panda = (5..10).contains(&i) || (i == 11 && panda_movie);
         if i == 5 || (frame == 11 && panda_movie) {
-            gpu.reload_model(&device, &queue, &dir("panda"))
+            gpu.reload_model(&dir("panda"))
                 .unwrap();
         }
         if i == 1 || (frame == 11 && !panda_movie) {
-            gpu.reload_model(&device, &queue, &dir("starlight"))
+            gpu.reload_model(&dir("starlight"))
                 .unwrap();
         }
         if i == 10 {
-            gpu.reload_model(&device, &queue, &dir("hoodie")).unwrap();
+            gpu.reload_model(&dir("hoodie")).unwrap();
         }
         let mut p = Pose::default();
         if i == 2 {
@@ -118,33 +104,33 @@ async fn switch_models() {
         let mut u = AvatarUniforms::from_state(p, &r, &[if i == 4 { 1. } else { 0. }; 19]);
         if i == 2 || i == 3 {
             for _ in 0..12 {
-                gpu.scene.apply(&mut u, p, 1. / 60., true, true)
+                apply(&mut gpu.scene, &mut u, p, 1. / 60., true, true)
             }
         }
         if is_panda {
             for _ in 0..if i == 11 { 1 } else { 5 } {
-                gpu.scene.apply(&mut u, p, 1. / 30., true, i == 11);
+                apply(&mut gpu.scene, &mut u, p, 1. / 30., true, i == 11);
             }
         } else if i == 11 {
-            gpu.scene.apply(&mut u, p, 1. / 30., true, true);
+            apply(&mut gpu.scene, &mut u, p, 1. / 30., true, true);
         }
         if std::env::var_os("BENCH_RIG").is_some() && [0, 1, 5].contains(&i) {
             for _ in 0..15 {
-                gpu.render_and_publish(&device, &queue, &u);
+                gpu.render_and_publish(&u);
             }
-            device.poll(Maintain::Wait);
+            gpu.gpu.device.poll(Maintain::Wait);
             let timer = std::time::Instant::now();
             for _ in 0..240 {
-                gpu.render_and_publish(&device, &queue, &u);
+                gpu.render_and_publish(&u);
             }
-            device.poll(Maintain::Wait);
+            gpu.gpu.device.poll(Maintain::Wait);
             println!(
                 "batch {i}: {:.3} ms/frame",
                 timer.elapsed().as_secs_f64() * 1000. / 240.
             );
         }
-        gpu.render_and_publish(&device, &queue, &u);
-        let rgba = super::offline::read_pixels(&gpu, &device, &queue).unwrap();
+        gpu.render_and_publish(&u);
+        let rgba = super::offline::read_pixels(&gpu).unwrap();
         assert_eq!(rgba[3], 0);
         assert!(rgba.chunks_exact(4).filter(|c| c[3] > 230).count() > 350000);
         if i == 5 {
@@ -193,8 +179,8 @@ async fn switch_models() {
     }
     red[18] = 1.;
     let lit = AvatarUniforms::from_state(Pose::default(), &gpu.scene.rig, &red);
-    gpu.render_and_publish(&device, &queue, &lit);
-    let relit = super::offline::read_pixels(&gpu, &device, &queue).unwrap();
+    gpu.render_and_publish(&lit);
+    let relit = super::offline::read_pixels(&gpu).unwrap();
     assert!(relit != original);
     assert!(relit
         .iter()
@@ -223,15 +209,14 @@ async fn switch_models() {
     write("black.png", &black);
     let load = |gpu: &mut AvatarGpuResources, m: &serde_json::Value| {
         write("character.json", &serde_json::to_vec(m).unwrap());
-        gpu.reload_model(&device, &queue, &test)
+        gpu.reload_model(&test)
     };
     let show = |gpu: &mut AvatarGpuResources| {
         let p = Pose::default();
         let mut u = AvatarUniforms::from_state(p, &gpu.scene.rig, &[0.; 19]);
-        gpu.scene
-            .apply(&mut u, Pose { head: 1., ..p }, 0.03, true, true);
-        gpu.render_and_publish(&device, &queue, &u);
-        super::offline::read_pixels(gpu, &device, &queue).unwrap()
+        apply(&mut gpu.scene, &mut u, Pose { head: 1., ..p }, 0.03, true, true);
+        gpu.render_and_publish(&u);
+        super::offline::read_pixels(gpu).unwrap()
     };
     load(&mut gpu, &m).unwrap();
     let masked = show(&mut gpu);
@@ -248,16 +233,16 @@ async fn switch_models() {
     assert!(show(&mut gpu) == composed);
     // Resize the same live target, including a model change and a return to 1x.
     // The full-size head and the screen-space floor both need the right scissor.
-    assert!(gpu.set_output_scale(&device, 4).is_err());
+    assert!(gpu.set_output_scale(4).is_err());
     for model in ["mina-layered", "starlight-layered"] {
-        gpu.reload_model(&device, &queue, &dir(model)).unwrap();
+        gpu.reload_model(&dir(model)).unwrap();
         let mut baseline = None;
         for scale in [1, 2, 3, 1] {
-            gpu.set_output_scale(&device, scale).unwrap();
+            gpu.set_output_scale(scale).unwrap();
             let size = OUTPUT_SIZE * scale;
             let u = AvatarUniforms::from_state(Pose::default(), &gpu.scene.rig, &[0.; 19]);
-            gpu.render_and_publish(&device, &queue, &u);
-            let mut pixels = super::offline::read_pixels(&gpu, &device, &queue).unwrap();
+            gpu.render_and_publish(&u);
+            let mut pixels = super::offline::read_pixels(&gpu).unwrap();
             assert_eq!(pixels.len(), (size * size * 4) as usize);
             let count = pixels.chunks_exact(4).filter(|p| p[3] > 127).count();
             let expected = *baseline.get_or_insert(count) * (scale * scale) as usize;

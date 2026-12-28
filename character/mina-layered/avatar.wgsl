@@ -249,13 +249,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return sample_art(p);
     }
     if kind == 2 || kind == 12 {
-        // Arms hang from the torso, which already carries the chest's sideways shift.
-        var shade = 0.0;
-        if kind == 2 {
-            shade = jacket_shadow(p, s.z, s.y, breath);
-        } else {
-            shade = jacket_shadow(p - vec2<f32>(u.hair.x + 0.6*u.hair.z, 0.0), s.x, s.y, breath);
-        }
+        let screen = p;
         if kind == 2 {
             let chest = band(y-640.0,45.0,120.0)*band(dx,110.0,185.0);
             p.y += chest*1.8*breath;
@@ -267,20 +261,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         p = posture(p, kind == 2);
         // The thighs continue below the art, so a hop never shows their end.
         p.y = min(p.y, 1251.5);
-        return cast_on(sample_art(p), shade);
+        let c = sample_art(p);
+        if c.a <= 0.0 {
+            return vec4<f32>(0.0);
+        }
+        if kind == 2 {
+            return cast_on(c, jacket_shadow(screen, s.z, s.y, breath));
+        }
+        // Arms hang from the torso, which already carries the chest's sideways shift.
+        return cast_on(c, jacket_shadow(screen - vec2<f32>(u.hair.x + 0.6*u.hair.z, 0.0), s.x, s.y, breath));
     }
     if kind == 3 {
         // One layer per arm (params.y: -1 left, 1 right).
+        let c = sample_art(arm_motion(p, placement.params.y, s.x, s.y, breath));
+        if c.a <= 0.0 {
+            return vec4<f32>(0.0);
+        }
         let shade = body_shadow(posture(p, true));
-        p = arm_motion(p, placement.params.y, s.x, s.y, breath);
-        let c = sample_art(p);
         return vec4<f32>(c.rgb*mix(vec3<f32>(1.0), vec3<f32>(0.78,0.63,0.63), shade), c.a);
     }
     if kind == 6 {
         // The hand is one rigid piece: it rides on the wrist (no squash, no size change) and only
         // tips in the picture plane, fingers outwards and up.
         let hand = placement.params.y;
-        let shade = cuff_shadow(p, hand, s.z, s.w, breath);
+        let screen = p;
         let wrist = vec2<f32>(627.0+hand*327.0,1084.0);
         let a = arm_motion(wrist, hand, s.z, s.w, breath);
         let b = arm_motion(wrist+vec2<f32>(0.0,40.0), hand, s.z, s.w, breath);
@@ -289,6 +293,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let tip = clamp(0.07*s.x + 0.24*s.y + 0.10*s.z, -0.05, 0.30);
         p = turn_about(p, a, hand*tip);
         let c = sample_art(p);
+        if c.a <= 0.0 {
+            return vec4<f32>(0.0);
+        }
+        let shade = cuff_shadow(screen, hand, s.z, s.w, breath);
         return vec4<f32>(c.rgb*mix(vec3<f32>(1.0), vec3<f32>(0.865,0.745,0.735), shade), c.a);
     }
     if kind == 9 {
@@ -344,6 +352,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let pivot = vec2<f32>(627.0,425.0);
         p = turn_about(p, pivot, clamp(0.1*s.x,-0.08,0.08)*smoothstep(10.0,80.0,p.y-pivot.y));
         return sample_art(p);
+    }
+    // A painted eyelid is invisible while the eye is open.
+    if placement.params.y > 0.5 {
+        if blink <= select(0.18, 0.62, placement.params.y > 1.5) {
+            return vec4<f32>(0.0);
+        }
     }
     // Skull: face features turn inside the head outline.
     let across = clamp(dx/120.0,-1.0,1.0);
@@ -424,6 +438,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         q.y -= top*band(delta,8.0-top,42.0);
     }
     var c = sample_art(q);
+    // Nothing below adds to an empty pixel, except the iris on the skull itself.
+    let e = (p-center)*32.0/u.taps_eye.z;
+    if c.a <= 0.0 && (placement.params.y > 0.5 || abs(e.x) >= 28.0 || abs(e.y) >= 18.0) {
+        return vec4<f32>(0.0);
+    }
     // Soften the specular nose and lip pigment, preserving the dark seam.
     let nose = band(rel.x,7.0,18.0)*band(rel.y+31.0,7.0,19.0);
     let pigment = band(rel.x,19.0,28.0)*band(q.y-line,7.0,12.0)*smoothstep(0.5,0.84,c.r);
@@ -445,7 +464,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     // Shade the crease and strengthen the painted lashes on all blink layers.
     // Work in the painted lid coordinates so the pigment follows the lid.
-    let e = (p-center)*32.0/u.taps_eye.z;
     let outer = e.x*side;
     let upper = -11.2+0.013*(outer-2.0)*(outer-2.0);
     if abs(outer)<39.0 && abs(e.y)<34.0 {

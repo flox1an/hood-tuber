@@ -1,5 +1,6 @@
 #![allow(unexpected_cfgs)]
 use super::AvatarOutput;
+use crate::engine::gpu::Gpu;
 use anyhow::{anyhow, Result};
 use eframe::wgpu;
 use foreign_types::ForeignType;
@@ -30,17 +31,14 @@ struct NSRect {
 /// Real macOS Syphon Metal Server using the Syphon.framework bundled inside OBS.app
 /// (or inside HoodTuber.app/Contents/Frameworks/ when packaged).
 pub struct SyphonOutput {
-    pub server_name: String,
-    pub server_uuid: String,
+    server_name: String,
+    server_uuid: String,
     server: *mut Object,
     cmd_queue: *mut Object,
-    active: bool,
-    last_error: String,
 }
 
-// Safety: SyphonOutput is only driven from the main UI thread via &mut (AppKit/Metal).
+// Safety: created on the main thread, then moved to the render thread and used only there.
 unsafe impl Send for SyphonOutput {}
-unsafe impl Sync for SyphonOutput {}
 
 impl SyphonOutput {
     pub fn new(server_name: impl Into<String>) -> Self {
@@ -49,32 +47,6 @@ impl SyphonOutput {
             server_uuid: String::new(),
             server: std::ptr::null_mut(),
             cmd_queue: std::ptr::null_mut(),
-            active: false,
-            last_error: String::new(),
-        }
-    }
-
-    pub fn init(&mut self, device: &wgpu::Device) -> Result<()> {
-        self.ensure_server(device)
-    }
-
-    #[allow(dead_code)]
-    pub fn is_active(&self) -> bool {
-        self.active && !self.server.is_null()
-    }
-
-    #[allow(dead_code)]
-    pub fn last_error(&self) -> &str {
-        &self.last_error
-    }
-
-    pub fn has_clients(&self) -> bool {
-        if self.server.is_null() {
-            return false;
-        }
-        unsafe {
-            let has: BOOL = msg_send![self.server, hasClients];
-            has == YES
         }
     }
 
@@ -112,7 +84,7 @@ impl SyphonOutput {
             }
         }
         Err(anyhow!(
-            "Syphon.framework not found (checked app bundle and /Applications/OBS.app)"
+            "Syphon was not found. Install OBS in /Applications to stream the avatar"
         ))
     }
 
@@ -152,8 +124,6 @@ impl SyphonOutput {
             }
             self.server = server;
             self.cmd_queue = cmd_queue;
-            self.active = true;
-            self.last_error.clear();
 
             // Read SyphonServerDescriptionUUIDKey so OBS can pre-select this exact server.
             let desc: *mut Object = msg_send![server, serverDescription];
@@ -177,24 +147,23 @@ impl SyphonOutput {
 }
 
 impl AvatarOutput for SyphonOutput {
-    fn name(&self) -> &'static str {
-        "Syphon Metal (macOS)"
+    fn start(&mut self, gpu: &Gpu) -> Result<()> {
+        self.ensure_server(&gpu.device)
     }
-    fn start(&mut self) -> Result<()> {
-        self.active = true;
-        Ok(())
+    fn id(&self) -> &str {
+        &self.server_uuid
     }
-    fn publish(
-        &mut self,
-        device: &wgpu::Device,
-        _queue: &wgpu::Queue,
-        texture: &wgpu::Texture,
-    ) -> Result<()> {
-        if let Err(e) = self.ensure_server(device) {
-            self.last_error = e.to_string();
-            return Err(e);
+    fn has_clients(&self) -> bool {
+        if self.server.is_null() {
+            return false;
         }
-
+        unsafe {
+            let has: BOOL = msg_send![self.server, hasClients];
+            has == YES
+        }
+    }
+    fn publish(&mut self, gpu: &Gpu, texture: &wgpu::Texture) -> Result<()> {
+        self.ensure_server(&gpu.device)?;
         let mut mtl_tex: *mut Object = std::ptr::null_mut();
         unsafe {
             texture.as_hal::<wgpu::hal::api::Metal, _, _>(|t| {
@@ -204,9 +173,7 @@ impl AvatarOutput for SyphonOutput {
             });
         }
         if mtl_tex.is_null() {
-            let e = anyhow!("Failed to access underlying Metal texture");
-            self.last_error = e.to_string();
-            return Err(e);
+            return Err(anyhow!("Failed to access underlying Metal texture"));
         }
 
         let region = NSRect {
@@ -234,24 +201,18 @@ impl AvatarOutput for SyphonOutput {
         }
         Ok(())
     }
-    fn stop(&mut self) {
-        self.active = false;
-        unsafe {
-            if !self.server.is_null() {
-                let _: () = msg_send![self.server, stop];
-                let _: () = msg_send![self.server, release];
-                self.server = std::ptr::null_mut();
-            }
-            if !self.cmd_queue.is_null() {
-                let _: () = msg_send![self.cmd_queue, release];
-                self.cmd_queue = std::ptr::null_mut();
-            }
-        }
-    }
 }
 
 impl Drop for SyphonOutput {
     fn drop(&mut self) {
-        self.stop();
+        unsafe {
+            if !self.server.is_null() {
+                let _: () = msg_send![self.server, stop];
+                let _: () = msg_send![self.server, release];
+            }
+            if !self.cmd_queue.is_null() {
+                let _: () = msg_send![self.cmd_queue, release];
+            }
+        }
     }
 }

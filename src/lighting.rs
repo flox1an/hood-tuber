@@ -1,6 +1,42 @@
+use crate::settings::Settings;
 use anyhow::{ensure, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{io::Cursor, sync::OnceLock};
+
+/// Six colors, each red, green and blue, followed by the strength.
+pub type Lights = [f32; 19];
+
+/// Centers of the six patches that are sampled, in a 112 × 112 picture of the avatar.
+pub const PATCHES: [(i32, i32); 6] = [(27, 17), (13, 50), (18, 83), (84, 17), (98, 50), (93, 83)];
+/// Patches reach this far from their center, sideways and up or down.
+pub const PATCH_REACH: (i32, i32) = (9, 10);
+pub const PATCH_GRID: f32 = 112.;
+
+/// Part of the background behind the avatar. 1 is its full width or height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Area {
+    /// The area to sample from a background of this size: the tracked one, or
+    /// the square set by hand.
+    pub fn sampled(s: &Settings, tracked: Option<Area>, width: f64, height: f64) -> Self {
+        if let Some(area) = tracked.filter(|_| s.follow) {
+            return area;
+        }
+        let side = width.min(height) * f64::from(s.size) / 100.;
+        Self {
+            x: (width - side) * f64::from(s.pos_x) / 100. / width,
+            y: (height - side) * f64::from(s.pos_y) / 100. / height,
+            w: side / width,
+            h: side / height,
+        }
+    }
+}
 
 fn gamma_lut() -> &'static [f64; 256] {
     static LUT: OnceLock<[f64; 256]> = OnceLock::new();
@@ -70,22 +106,17 @@ fn plane(t: &Value) -> Option<Plane> {
         h,
     })
 }
-pub fn geometry(bg: &Value, avatar: &Value) -> Option<Value> {
+/// Where the avatar covers the background, from the transforms OBS reports.
+pub fn geometry(bg: &Value, avatar: &Value) -> Option<Area> {
     let (a, b) = (plane(avatar)?, plane(bg)?);
     let side = a.w.min(a.h);
     let x = (a.left + (a.w - side) * 0.5 * a.sx - b.left) / (b.sx * b.w);
     let y = (a.top + (a.h - side) * 0.5 * a.sy - b.top) / (b.sy * b.h);
     let (w, h) = (side * a.sx / (b.w * b.sx), side * a.sy / (b.h * b.sy));
-    (x < 1. && y < 1. && x + w > 0. && y + h > 0.).then(|| json!({"x":x,"y":y,"w":w,"h":h}))
+    (x < 1. && y < 1. && x + w > 0. && y + h > 0.).then_some(Area { x, y, w, h })
 }
-// Match the six patches of the 112x112 editor, sampling in linear light.
-#[allow(dead_code)]
-pub fn sample(bytes: &[u8], s: &Value, geo: &Value) -> Result<Value> {
-    let mut scratch = Vec::new();
-    sample_into(bytes, s, geo, &mut scratch)
-}
-
-pub fn sample_into(bytes: &[u8], s: &Value, geo: &Value, buf: &mut Vec<u8>) -> Result<Value> {
+/// Averages the six patches of a PNG in linear light. `buf` is reused between frames.
+pub fn sample(bytes: &[u8], s: &Settings, tracked: Option<Area>, buf: &mut Vec<u8>) -> Result<Lights> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
@@ -103,32 +134,18 @@ pub fn sample_into(bytes: &[u8], s: &Value, geo: &Value, buf: &mut Vec<u8>) -> R
     let channels = info.color_type.samples();
     let has_alpha = channels == 2 || channels == 4;
     let lut = gamma_lut();
-    let side = w.min(h) * num(s, "size") / 100.;
-    let b = &geo["box"];
-    let (x, y, sw, sh) = if s["follow"] == true && b.is_object() {
-        (
-            w * num(b, "x"),
-            h * num(b, "y"),
-            w * num(b, "w"),
-            h * num(b, "h"),
-        )
-    } else {
-        (
-            (w - side) * num(s, "posX") / 100.,
-            (h - side) * num(s, "posY") / 100.,
-            side,
-            side,
-        )
-    };
-    let mut out = Vec::with_capacity(19);
+    let Area { x, y, w: sw, h: sh } = Area::sampled(s, tracked, w, h);
+    let (x, y, sw, sh) = (x * w, y * h, sw * w, sh * h);
+    let mut out = [0.; 19];
     let max_x = w - 1.;
     let max_y = h - 1.;
-    for (cx, cy) in [(27, 17), (13, 50), (18, 83), (84, 17), (98, 50), (93, 83)] {
+    let (reach_x, reach_y) = PATCH_REACH;
+    for (slot, (cx, cy)) in out.chunks_exact_mut(3).zip(PATCHES) {
         let mut rgb = [0f64; 3];
-        for row in cy - 10..=cy + 10 {
+        for row in cy - reach_y..=cy + reach_y {
             let iy = (y + sh * (row as f64 + 0.5) / 112.).clamp(0., max_y) as usize;
             let row_off = iy * iw;
-            for col in cx - 9..=cx + 9 {
+            for col in cx - reach_x..=cx + reach_x {
                 let ix = (x + sw * (col as f64 + 0.5) / 112.).clamp(0., max_x) as usize;
                 let idx = (row_off + ix) * channels;
                 let pixel = &buf[idx..idx + channels];
@@ -160,20 +177,21 @@ pub fn sample_into(bytes: &[u8], s: &Value, geo: &Value, buf: &mut Vec<u8>) -> R
                 }
             }
         }
-        out.extend(rgb.map(|c| (c / 399.).powf(1. / 2.2)));
+        slot.copy_from_slice(&rgb.map(|c| (c / 399.).powf(1. / 2.2) as f32));
     }
-    out.push(num(s, "intensity") / 100.);
-    Ok(json!(out))
+    out[18] = s.intensity as f32 / 100.;
+    Ok(out)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn scaled() {
         let bg = json!({"sourceWidth":2940,"sourceHeight":1912,"positionX":-137,"positionY":-121,"scaleX":1,"scaleY":1,"alignment":5,"boundsType":"OBS_BOUNDS_SCALE_INNER","boundsWidth":2203,"boundsHeight":1236});
         let a = json!({"sourceWidth":1120,"sourceHeight":1120,"positionX":121,"positionY":540,"scaleX":0.51875,"scaleY":0.51875,"alignment":5,"boundsType":"OBS_BOUNDS_NONE"});
         let b = geometry(&bg, &a).unwrap();
-        assert!((num(&b, "y") - 661. / 1236.).abs() < 1e-6);
+        assert!((b.y - 661. / 1236.).abs() < 1e-6);
         assert!(geometry(&bg, &Value::Null).is_none());
     }
     #[test]
@@ -187,7 +205,7 @@ mod tests {
                 .write_image_data(&[255, 0, 0, 0, 0, 255])
                 .unwrap();
         }
-        let p = sample(&data, &crate::config::defaults(), &Value::Null).unwrap();
+        let p = sample(&data, &Settings::default(), None, &mut vec![]).unwrap();
         assert_eq!(p[11], 1.);
         assert_eq!(p[18], 0.9);
     }

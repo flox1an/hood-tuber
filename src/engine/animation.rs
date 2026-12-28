@@ -1,5 +1,5 @@
+use crate::settings::{Channel, Channels, Settings, TypingMode};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Priority levels from lowest to highest.
 /// Higher priorities override lower ones independently per motion channel.
@@ -55,82 +55,34 @@ pub enum LiveAction {
     BurstTyping,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TypingMode {
-    Demo,
-    Keys,
-    Off,
-}
-
-/// Pre-parsed animation settings (Copy, stack-only — zero per-frame JSON lookups or allocations).
+/// The part of the settings the animation reads on every frame.
 #[derive(Debug, Clone, Copy)]
 pub struct AnimSettings {
     pub running: bool,
     pub typing: TypingMode,
     pub accepts_typing: bool,
     pub mic_active: bool,
-    pub head: f32,
-    pub nod: f32,
-    pub eyes: f32,
-    pub contact: f32,
-    pub blink: f32,
-    pub mouth: f32,
-    pub hood: f32,
-    pub arms: f32,
-    /// Head turned away from the camera, -1..1.
-    pub yaw: f32,
-    pub auto_yaw: bool,
-    /// Eyebrows: -1 frown .. 1 raised.
-    pub brow: f32,
-    pub auto_brow: bool,
-    pub auto_head: bool,
-    pub auto_nod: bool,
-    pub auto_eyes: bool,
-    pub auto_contact: bool,
-    pub auto_blink: bool,
-    pub auto_mouth: bool,
-    pub auto_hood: bool,
-    pub auto_arms: bool,
+    pub channels: Channels,
 }
 
 impl AnimSettings {
-    pub fn from_value(v: &Value) -> Self {
-        let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32 / 100.0;
-        let b = |k: &str| v[k].as_bool().unwrap_or(true);
-        let typing = match v["typing"].as_str().unwrap_or("demo") {
-            "keys" => TypingMode::Keys,
-            "off" => TypingMode::Off,
-            _ => TypingMode::Demo,
-        };
+    /// The slider value of a channel, 1 being its full range.
+    fn held(&self, c: Channel) -> f32 {
+        self.channels[c].value as f32 / 100.0
+    }
+    pub fn auto(&self, c: Channel) -> bool {
+        self.channels[c].auto
+    }
+}
+
+impl From<&Settings> for AnimSettings {
+    fn from(s: &Settings) -> Self {
         Self {
-            running: b("running"),
-            typing,
+            running: s.running,
+            typing: s.typing,
             accepts_typing: true,
-            mic_active: match v["audioSource"].as_str() {
-                Some("obs") => !v["mic"].as_str().unwrap_or("").is_empty(),
-                Some("mic") => true,
-                _ => false,
-            },
-            head: f("head"),
-            nod: f("nod"),
-            eyes: f("eyes"),
-            contact: f("contact"),
-            blink: f("blink"),
-            mouth: f("mouth"),
-            hood: f("hood"),
-            arms: f("arms"),
-            yaw: f("yaw"),
-            auto_yaw: b("autoyaw"),
-            brow: f("brow"),
-            auto_brow: b("autobrow"),
-            auto_head: b("autohead"),
-            auto_nod: b("autonod"),
-            auto_eyes: b("autoeyes"),
-            auto_contact: b("autocontact"),
-            auto_blink: b("autoblink"),
-            auto_mouth: b("automouth"),
-            auto_hood: b("autohood"),
-            auto_arms: b("autoarms"),
+            mic_active: s.hears_voice(),
+            channels: s.channels,
         }
     }
 }
@@ -225,10 +177,9 @@ pub struct AnimationEngine {
     mouth_pose: f32,
 
     // Live control deck state
-    pub expression: Expression,
-    pub look_at_camera_hold: bool,
-    pub look_at_camera_toggle: bool,
-    pub burst_typing_hold: bool,
+    expression: Expression,
+    looking: bool,
+    burst: bool,
     wink_timer: f32,
     nod_timer: f32,
 }
@@ -259,9 +210,8 @@ impl Default for AnimationEngine {
             hand: 0,
             mouth_pose: 0.0,
             expression: Expression::Neutral,
-            look_at_camera_hold: false,
-            look_at_camera_toggle: false,
-            burst_typing_hold: false,
+            looking: false,
+            burst: false,
             wink_timer: 0.0,
             nod_timer: 0.0,
         }
@@ -274,15 +224,26 @@ const WINK: f32 = 0.75;
 impl AnimationEngine {
     pub fn trigger(&mut self, action: LiveAction) {
         match action {
-            LiveAction::LookAtCamera => self.look_at_camera_toggle = !self.look_at_camera_toggle,
+            LiveAction::LookAtCamera => self.looking = !self.looking,
             LiveAction::Wink => self.wink_timer = WINK,
             LiveAction::NodYes => self.nod_timer = 0.9,
-            LiveAction::BurstTyping => self.burst_typing_hold = !self.burst_typing_hold,
+            LiveAction::BurstTyping => self.burst = !self.burst,
         }
     }
 
     pub fn set_expression(&mut self, expr: Expression) {
         self.expression = expr;
+    }
+    pub fn expression(&self) -> Expression {
+        self.expression
+    }
+    /// Whether a switch is on. `None` for actions that end by themselves.
+    pub fn switched_on(&self, action: LiveAction) -> Option<bool> {
+        match action {
+            LiveAction::LookAtCamera => Some(self.looking),
+            LiveAction::BurstTyping => Some(self.burst),
+            LiveAction::Wink | LiveAction::NodYes => None,
+        }
     }
 
     pub fn step(
@@ -322,7 +283,7 @@ impl AnimationEngine {
                 TypingMode::Off => false,
                 TypingMode::Demo => self.demo_typing,
             };
-        let effective_typing = keyboard_typing || (cfg.accepts_typing && self.burst_typing_hold);
+        let effective_typing = keyboard_typing || (cfg.accepts_typing && self.burst);
         if !cfg.accepts_typing {
             // Discard residual keystrokes and a laptop pose when changing characters.
             self.strokes = [0.; 2];
@@ -374,7 +335,7 @@ impl AnimationEngine {
                     self.hand = 1 - self.hand;
                 }
                 self.velocity[self.hand] = self.rng.range(38.0, 59.0);
-                let pause = if self.burst_typing_hold {
+                let pause = if self.burst {
                     self.rng.range(0.05, 0.11)
                 } else {
                     self.rng.range(0.09, 0.19) + if self.rng.next_f32() < 0.13 { 0.2 } else { 0.0 }
@@ -484,7 +445,7 @@ impl AnimationEngine {
         }
 
         // Priority 4: Manual actions & manual slider overrides
-        if self.look_at_camera_hold || self.look_at_camera_toggle {
+        if self.looking {
             head.offer(Priority::Manual, 0.0);
             nod.offer(Priority::Manual, -0.08);
             eyes.offer(Priority::Manual, 0.0);
@@ -502,46 +463,35 @@ impl AnimationEngine {
             let wave = (p * std::f32::consts::PI * 3.0).sin() * (1.0 - p * 0.4);
             nod.offer(Priority::Manual, wave * 0.75);
         }
-        if !running || !cfg.auto_head {
-            head.offer(Priority::Manual, cfg.head);
-        }
-        if !running || !cfg.auto_nod {
-            nod.offer(Priority::Manual, cfg.nod);
-        }
-        if !running || !cfg.auto_eyes {
-            eyes.offer(Priority::Manual, cfg.eyes);
-        }
-        if !running || !cfg.auto_contact {
-            contact.offer(Priority::Manual, cfg.contact);
-        }
-        if !running || !cfg.auto_blink {
-            blink.offer(Priority::Manual, cfg.blink);
-        }
-        if !running || !cfg.auto_mouth {
-            mouth.offer(Priority::Manual, cfg.mouth);
-        }
-        if !running || !cfg.auto_hood {
-            hood.offer(Priority::Manual, cfg.hood);
-        }
-        if !running || !cfg.auto_arms {
-            arms.offer(Priority::Manual, cfg.arms);
+        for (channel, resolver) in [
+            (Channel::Head, &mut head),
+            (Channel::Nod, &mut nod),
+            (Channel::Eyes, &mut eyes),
+            (Channel::Contact, &mut contact),
+            (Channel::Blink, &mut blink),
+            (Channel::Mouth, &mut mouth),
+            (Channel::Hood, &mut hood),
+            (Channel::Arms, &mut arms),
+        ] {
+            if !running || !cfg.auto(channel) {
+                resolver.offer(Priority::Manual, cfg.held(channel));
+            }
         }
 
         let target_contact = contact.resolve(0.0);
         self.contact += (target_contact - self.contact) * (1.0 - (-dt * 12.0).exp());
         let final_arms = arms.resolve(0.0);
-        let taps = if running && cfg.auto_arms {
+        let taps = if running && cfg.auto(Channel::Arms) {
             self.strokes
         } else {
             [(-final_arms).max(0.0), final_arms.max(0.0)]
         };
 
-        let looking = self.look_at_camera_hold || self.look_at_camera_toggle;
         Pose {
             form: 0.0,
             head: head.resolve(0.0),
             // The brows follow the expression, lift a little with speech and dip with a blink.
-            brow: if cfg.auto_brow {
+            brow: if cfg.auto(Channel::Brow) {
                 let mood = match self.expression {
                     Expression::Neutral => 0.0,
                     Expression::Happy => 0.45,
@@ -552,25 +502,24 @@ impl AnimationEngine {
                     Expression::Focused => -0.8,
                 };
                 let speech = if mic_active { 0.35 * self.mouth_pose } else { 0.0 };
-                let attentive = if looking { 0.35 } else { 0.0 };
+                let attentive = if self.looking { 0.35 } else { 0.0 };
                 (mood + speech + attentive - 0.2 * blink.resolve(0.0)).clamp(-1.0, 1.0)
             } else {
-                cfg.brow
+                cfg.held(Channel::Brow)
             },
             // Slow idle turn; the slider takes over when Auto is off.
-            yaw: if running && cfg.auto_yaw && !looking {
+            yaw: if running && cfg.auto(Channel::Yaw) && !self.looking {
                 0.35 * (self.t * 0.23).sin() + 0.2 * (self.t * 0.11).sin()
-            } else if cfg.auto_yaw {
+            } else if cfg.auto(Channel::Yaw) {
                 0.0
             } else {
-                cfg.yaw
+                cfg.held(Channel::Yaw)
             },
             nod: nod.resolve(0.0),
             eyes: eyes.resolve(0.0),
             contact: if running
-                && cfg.auto_contact
-                && !self.look_at_camera_hold
-                && !self.look_at_camera_toggle
+                && cfg.auto(Channel::Contact)
+                && !self.looking
             {
                 self.contact
             } else {
@@ -581,7 +530,7 @@ impl AnimationEngine {
             hood: hood.resolve(0.0),
             arms: final_arms,
             taps,
-            wink: self.wink_timer > 0.0 && running && cfg.auto_blink,
+            wink: self.wink_timer > 0.0 && running && cfg.auto(Channel::Blink),
         }
     }
 }
@@ -589,17 +538,16 @@ impl AnimationEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::defaults;
 
     #[test]
     fn panda_ignores_keyboard_demo_and_burst() {
         let mut eng = AnimationEngine::default();
         eng.trigger(LiveAction::BurstTyping);
-        let mut v = defaults();
+        let mut settings = Settings::default();
 
-        for mode in ["keys", "demo"] {
-            v["typing"] = mode.into();
-            let mut cfg = AnimSettings::from_value(&v);
+        for mode in [TypingMode::Keys, TypingMode::Demo] {
+            settings.typing = mode;
+            let mut cfg = AnimSettings::from(&settings);
             cfg.accepts_typing = false;
             for _ in 0..360 {
                 let pose = eng.step(1. / 60., &cfg, true, 0.);
@@ -607,7 +555,7 @@ mod tests {
                 assert!(pose.nod < 0.5);
             }
         }
-        let other = AnimSettings::from_value(&defaults());
+        let other = AnimSettings::from(&Settings::default());
         assert!((0..60).any(|_| eng.step(1. / 60., &other, true, 0.).taps != [0., 0.]));
     }
 
@@ -625,9 +573,9 @@ mod tests {
     #[test]
     fn manual_action_beats_expression() {
         let mut eng = AnimationEngine::default();
-        let cfg = AnimSettings::from_value(&defaults());
+        let cfg = AnimSettings::from(&Settings::default());
         eng.set_expression(Expression::Smirk);
-        eng.look_at_camera_hold = true;
+        eng.trigger(LiveAction::LookAtCamera);
         let pose = eng.step(0.016, &cfg, false, 0.0);
         assert_eq!(pose.contact, 1.0);
         assert_eq!(pose.head, 0.0);

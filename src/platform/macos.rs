@@ -1,29 +1,27 @@
 #![allow(unexpected_cfgs)]
-use crate::Shared;
 use anyhow::Result;
 use security_framework::passwords;
-use serde_json::json;
-use std::{env, fs, path::PathBuf, process::Command, time::Duration};
+use std::{env, fs, path::PathBuf, process::Command};
 const SERVICE: &str = "local.hoodtuber.obs";
 // Names used before the app was renamed.
 const OLD_SERVICE: &str = "local.hoodie-avatar.obs";
 const ACCOUNT: &str = "127.0.0.1";
-pub fn read() -> Result<String> {
+pub fn read_password() -> Result<String> {
     if let Ok(key) = passwords::get_generic_password(SERVICE, ACCOUNT) {
         return Ok(String::from_utf8(key)?);
     }
     let key = String::from_utf8(passwords::get_generic_password(OLD_SERVICE, ACCOUNT)?)?;
-    let _ = save(&key);
+    let _ = save_password(&key);
     Ok(key)
 }
-pub fn save(key: &str) -> Result<()> {
+pub fn save_password(key: &str) -> Result<()> {
     Ok(passwords::set_generic_password(
         SERVICE,
         ACCOUNT,
         key.as_bytes(),
     )?)
 }
-pub fn forget() -> Result<()> {
+pub fn forget_password() -> Result<()> {
     for service in [SERVICE, OLD_SERVICE] {
         match passwords::delete_generic_password(service, ACCOUNT) {
             Ok(()) => {}
@@ -67,27 +65,9 @@ pub fn autostart(enabled: bool) -> Result<()> {
 extern "C" {
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
 }
-pub async fn typing(a: Shared) {
-    let mut active = false;
-    let mut enabled = false;
-    loop {
-        let keys = {
-            let cfg = a.settings.lock().unwrap();
-            a.capabilities.load(std::sync::atomic::Ordering::Relaxed) & 2 != 0
-                && cfg["typing"] == "keys"
-        };
-        // Combined session state, kCGEventKeyDown. No event tap or key data.
-        let now =
-            keys && (0.0..0.24).contains(&unsafe { CGEventSourceSecondsSinceLastEventType(0, 10) });
-        if enabled != keys {
-            enabled = keys;
-            a.report(json!({"keyState":if keys{"Keyboard activity monitoring active"}else{""}}))
-        }
-        if active != now {
-            active = now;
-            a.status.lock().unwrap()["typingActive"] = json!(active);
-            a.send("typing", json!(active));
-        }
-        tokio::time::sleep(Duration::from_millis(if keys { 50 } else { 250 })).await
-    }
+/// Whether a key went down a moment ago. Reads a time, never the key.
+pub fn key_pressed_recently() -> bool {
+    // Combined session state, kCGEventKeyDown.
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, 10) };
+    (0.0..0.24).contains(&seconds)
 }

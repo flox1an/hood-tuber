@@ -123,6 +123,12 @@ pub struct Button {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub toggle: bool,
 }
+impl Button {
+    /// Whether the action stays on until it is played again.
+    pub fn is_switch(&self) -> bool {
+        self.toggle || matches!(self.action, Some(LiveAction::LookAtCamera | LiveAction::BurstTyping))
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Control {
@@ -276,9 +282,25 @@ pub fn read(dir: &Path) -> Result<Manifest> {
     m.check()?;
     Ok(m)
 }
+/// What a character reacts to; services stay idle for the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub ambient: bool,
+    pub keyboard: bool,
+}
 impl Manifest {
-    pub fn capabilities(&self) -> u8 {
-        self.ambient as u8 | ((self.keyboard as u8) << 1)
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            ambient: self.ambient,
+            keyboard: self.keyboard,
+        }
+    }
+    /// The action with this label or signal.
+    pub fn find_action(&self, name: &str) -> Option<usize> {
+        self.actions.iter().position(|a| {
+            a.label.eq_ignore_ascii_case(name)
+                || a.signal.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(name))
+        })
     }
     /// Whether anything in the package reads this signal.
     pub fn uses(&self, signal: &str) -> bool {

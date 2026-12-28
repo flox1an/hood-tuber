@@ -27,6 +27,9 @@ security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 uds_windows = "1.2"
+# Spout shares textures through Direct3D 12, which eframe leaves out. Cargo.lock
+# must give gpu-allocator the same `windows` as wgpu-hal, or that does not compile.
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -46,4 +49,11 @@ windows = { version = "0.58", features = [
 
 [profile.release]
 strip = true
+opt-level = 2
+
+# Decoding pictures without optimization takes most of the time of the tests.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
 opt-level = 2

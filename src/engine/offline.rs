@@ -1,8 +1,6 @@
-pub(crate) fn read_pixels(
-    gpu: &AvatarGpuResources,
-    device: &Device,
-    queue: &Queue,
-) -> anyhow::Result<Vec<u8>> {
+//! Rendering without a window: `hoodtuber validate`, `render` and `bench`.
+pub(crate) fn read_pixels(gpu: &AvatarGpuResources) -> anyhow::Result<Vec<u8>> {
+    let Gpu { device, queue } = &gpu.gpu;
     let size = gpu.offscreen_tex.width();
     let stride = (size * 4).next_multiple_of(256);
     let buf = device.create_buffer(&BufferDescriptor {
@@ -42,8 +40,13 @@ pub(crate) fn read_pixels(
 }
 
 use super::{
-    animation::{AnimSettings, AnimationEngine, Expression, Pose, TypingMode},
-    renderer::{AvatarGpuResources, AvatarUniforms},
+    animation::{AnimSettings, AnimationEngine, Expression, Pose},
+    gpu::Gpu,
+    renderer::{AvatarGpuResources, Step},
+};
+use crate::{
+    lighting::Lights,
+    settings::{Settings, TypingMode},
 };
 use anyhow::{ensure, Context, Result};
 use eframe::wgpu::*;
@@ -58,7 +61,7 @@ struct Job {
     fps: u32,
     #[serde(default = "one", rename = "outputScale")]
     output_scale: u32,
-    steps: Vec<Step>,
+    steps: Vec<JobStep>,
 }
 fn fps() -> u32 {
     60
@@ -68,7 +71,7 @@ fn one() -> u32 {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Step {
+struct JobStep {
     #[serde(default = "one")]
     frames: u32,
     #[serde(default)]
@@ -81,7 +84,7 @@ struct Step {
     #[serde(default)]
     typing: bool,
     #[serde(default)]
-    lights: [f32; 19],
+    lights: Lights,
 }
 
 pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value> {
@@ -120,25 +123,19 @@ pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value
 
 /// GPU submission and completion time per frame of an automatically animated
 /// scene, excluding UI, OBS, Syphon and readback. Median of five batches.
-fn benchmark(gpu: &mut AvatarGpuResources, device: &Device, queue: &Queue) -> f64 {
+fn benchmark(gpu: &mut AvatarGpuResources) -> f64 {
     let mut animation = AnimationEngine::default();
-    let cfg = AnimSettings::from_value(&crate::config::defaults());
+    let cfg = AnimSettings::from(&Settings::default());
     let lights = [0.6; 19];
     let mut times = [0.; 5];
     for (batch, time) in std::iter::once(&mut 0.).chain(&mut times).enumerate() {
         let start = std::time::Instant::now();
         for _ in 0..240 {
             let p = animation.step(1. / 60., &cfg, false, 0.);
-            let ambient = gpu.scene.manifest.ambient;
-            let mut u = AvatarUniforms::from_state(
-                p,
-                &gpu.scene.rig,
-                if ambient { &lights } else { &[0.; 19] },
-            );
-            gpu.scene.apply(&mut u, p, 1. / 60., true, true);
-            gpu.render_and_publish(device, queue, &u);
+            let u = gpu.scene.advance(p, &lights, Step { dt: 1. / 60., running: true, auto_arms: true });
+            gpu.render_and_publish(&u);
         }
-        device.poll(Maintain::Wait);
+        gpu.gpu.device.poll(Maintain::Wait);
         // The first batch warms up pipelines and clocks.
         if batch > 0 {
             *time = start.elapsed().as_secs_f64() * 1000. / 240.;
@@ -158,15 +155,22 @@ fn texture_bytes(dir: &Path, m: &super::package::Manifest) -> Result<u64> {
             .size();
         Ok(u64::from(w) * u64::from(h))
     };
-    let mut total = 0;
+    // Layers share textures made from the same file: art and masks keep four
+    // channels, clips and silhouettes one.
+    let mut wide = std::collections::BTreeSet::new();
+    let mut narrow = std::collections::BTreeSet::new();
     for l in &m.layers {
-        total += pixels(&l.image)? * 5;
-        if let Some(mask) = &l.mask {
-            total += pixels(mask)? * 4;
-        }
-        if let Some(clip) = &l.clip {
-            total += pixels(clip)?;
-        }
+        wide.insert(&l.image);
+        wide.extend(&l.mask);
+        narrow.insert(("rim", l.rim.as_ref().unwrap_or(&l.image)));
+        narrow.extend(l.clip.as_ref().map(|clip| ("clip", clip)));
+    }
+    let mut total = 0;
+    for name in wide {
+        total += pixels(name)? * 4;
+    }
+    for (_, name) in narrow {
+        total += pixels(name)?;
     }
     Ok(total)
 }
@@ -179,27 +183,15 @@ pub fn run(args: &[String]) -> Result<Value> {
         "Use validate MODEL_DIR, bench MODEL_DIR or render MODEL_DIR JOB.json OUTPUT_DIR"
     );
     let dir = Path::new(&args[1]);
-    let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))
-        .context("No GPU adapter")?;
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &DeviceDescriptor {
-            required_features: Features::PUSH_CONSTANTS,
-            required_limits: Limits {
-                max_push_constant_size: 256,
-                ..Limits::downlevel_defaults().using_resolution(adapter.limits())
-            },
-            ..Default::default()
-        },
-        None,
-    ))?;
-    let mut gpu = AvatarGpuResources::create(&device, &queue, dir, false)?;
+    let (gpu, adapter) = Gpu::headless()?;
+    let mut gpu = AvatarGpuResources::new(gpu, dir, None)?;
     let m = gpu.scene.manifest.clone();
-    let mut report = json!({"ok":true,"name":m.name,"gpu":adapter.get_info().name,"layers":m.layers.iter().map(|l|&l.id).collect::<Vec<_>>(),"actions":m.actions,"expressions":m.expressions,"ambient":m.ambient,"keyboard":m.keyboard});
+    let mut report = json!({"ok":true,"name":m.name,"gpu":adapter,"layers":m.layers.iter().map(|l|&l.id).collect::<Vec<_>>(),"actions":m.actions,"expressions":m.expressions,"ambient":m.ambient,"keyboard":m.keyboard});
     if validate {
         return Ok(report);
     }
     if bench {
-        report["msPerFrame"] = json!(benchmark(&mut gpu, &device, &queue));
+        report["msPerFrame"] = json!(benchmark(&mut gpu));
         report["textureBytes"] = texture_bytes(dir, &m)?.into();
         report["drawCalls"] = m.layers.len().into();
         return Ok(report);
@@ -213,13 +205,13 @@ pub fn run(args: &[String]) -> Result<Value> {
         (20..=120).contains(&job.fps) && !job.steps.is_empty(),
         "Use 20–120 fps and at least one step"
     );
-    gpu.set_output_scale(&device, job.output_scale)?;
+    gpu.set_output_scale(job.output_scale)?;
     let size = gpu.offscreen_tex.width();
     report["outputSize"] = size.into();
     let out = Path::new(&args[3]);
     fs::create_dir_all(out)?;
     let mut animation = AnimationEngine::default();
-    let mut cfg = AnimSettings::from_value(&crate::config::defaults());
+    let mut cfg = AnimSettings::from(&Settings::default());
     cfg.accepts_typing = m.keyboard;
     cfg.typing = TypingMode::Keys;
     cfg.mic_active = true;
@@ -244,11 +236,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             animation.set_expression(expr);
         }
         if let Some(name) = step.action {
-            let i = m
-                .actions
-                .iter()
-                .position(|a| a.label == name || a.signal.as_deref() == Some(&name))
-                .context("Unknown action")?;
+            let i = m.find_action(&name).context("Unknown action")?;
             if let Some(a) = m.actions[i].action {
                 ensure!(
                     step.pose.is_none(),
@@ -264,17 +252,12 @@ pub fn run(args: &[String]) -> Result<Value> {
             let p = step
                 .pose
                 .unwrap_or_else(|| animation.step(dt, &cfg, step.typing, step.voice));
-            let mut u = AvatarUniforms::from_state(
-                p,
-                &gpu.scene.rig,
-                if m.ambient { &step.lights } else { &[0.; 19] },
-            );
-            gpu.scene.apply(&mut u, p, dt, true, true);
+            let u = gpu.scene.advance(p, &step.lights, Step { dt, running: true, auto_arms: true });
             if tick != step.frames && (step.every == 0 || tick % step.every != 0) {
                 continue;
             }
-            gpu.render_and_publish(&device, &queue, &u);
-            let mut pixels = read_pixels(&gpu, &device, &queue)?;
+            gpu.render_and_publish(&u);
+            let mut pixels = read_pixels(&gpu)?;
             let mut item = write_png(&out.join(format!("frame-{frame:06}.png")), &mut pixels, size)?;
             item["frame"] = frame.into();
             item["pose"] = json!(p);

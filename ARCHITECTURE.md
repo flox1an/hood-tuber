@@ -1,134 +1,76 @@
-# HoodTuber — Architecture Concept (Native Rust, macOS & Windows)
+# HoodTuber — Architecture
 
-For the implemented character runtime and offline CLI, see [RIGGING.md](RIGGING.md). The platform and module layout below describes the original proposal. The current build targets macOS and Syphon.
-
-## Vision
-
-Rebuild HoodTuber into a **native, pure-Rust desktop application** that acts as a **live control deck and GPU avatar engine** for streaming — with identical rendering on both preview and OBS output, no browser required, and **macOS + Windows** treated as first-class platforms from day one.
+A native Rust desktop application: a control deck and a GPU avatar renderer for streaming on macOS, Windows and Linux. The preview and OBS show the same texture. For the character format and the offline commands see [RIGGING.md](RIGGING.md).
 
 ```text
-                HoodTuber (Native Rust)
-                            │
-           ┌────────────────┴────────────────┐
-           │                                 │
-   Native UI (egui)                  Animation Engine
-   ├── Live Mode (Stream Deck)       (per-channel priority stack)
-   └── Studio Mode (Rig & Setup)             │
-           │                                 ▼
-           │                           wgpu / WGSL
-           └───────────────────►  Transparent GPU Texture
-                                      (1120 × 1120)
-                                ┌────────────┴────────────┐
-                                ▼                         ▼
-                          Live Preview               AvatarOutput
-                                                ┌─────────┼─────────┐
-                                                ▼         ▼         ▼
-                                              macOS    Windows    Linux*
-                                              Metal    DX12      Vulkan
-                                                │         │         │
-                                              Syphon    Spout2   DMA-BUF
-                                                │         │         │
-                                                ▼         ▼         ▼
-                                               OBS       OBS       OBS
-```
-*\*Linux planned for a later phase.*
-
-**Two independent OBS channels:**
-- **OBS WebSocket (Input):** microphone level & mute state, background scene frames for ambient lighting, avatar position tracking.
-- **Syphon / Spout2 (Output):** zero-copy transparent GPU texture straight into OBS — no browser source, no greenscreen, no video compression.
-
----
-
-## Core Design Decisions
-
-| Layer | Technology | Notes |
-| --- | --- | --- |
-| Language & Runtime | Rust + Tokio | Single self-contained binary |
-| Native UI | `eframe` + `egui` | Cross-platform, immediate-mode, ideal for live buttons, sliders, meters, and crop editors |
-| GPU Renderer | `wgpu` + WGSL | Metal on macOS, DirectX 12 on Windows; one shader codebase |
-| Animation Engine | Pure Rust (`src/engine/animation.rs`) | Per-channel priority stack shared by preview and OBS output |
-| macOS Output | Syphon Metal Server | Built into OBS on macOS (supports transparency out of the box) |
-| Windows Output | Spout2 | Open-source OBS Spout2 plugin (same GPU required on dual-GPU laptops); transparent Game Capture as fallback |
-| OBS Control Input | `tokio-tungstenite` (existing) | WebSocket v5: auth, mic meters, scene items, screenshots, `CreateInput` |
-| Platform Services | `src/platform/{macos,windows}.rs` | Keychain / Credential Manager, autostart, keyboard activity |
-
----
-
-## Target Module Layout
-
-```text
-src/
-├── main.rs                  Entry point, CLI flags, Ctrl+C shutdown
-├── state.rs                 Typed single source of truth (Settings, Status, Rig, LiveState)
-├── config.rs                Atomic JSON persistence & validation
-├── engine/
-│   ├── animation.rs         Procedural motion + per-channel priority stack
-│   ├── package.rs           character.json format and asset checks (library: ../models.rs)
-│   ├── lighting.rs          OBS transform math & 6-patch linear-light sampler
-│   └── renderer.rs          wgpu pipeline, rim-distance texture, 1120×1120 render target
-├── shaders/
-│   └── portrait.wgsl        Generic portrait shader (ported from GLSL)
-├── output/
-│   ├── mod.rs               AvatarOutput trait
-│   ├── syphon.rs            macOS Syphon Metal Server
-│   ├── spout.rs             Windows Spout2 sender
-├── obs.rs                   OBS WebSocket v5 client
-├── platform/
-│   ├── mod.rs               Platform trait (secrets, autostart, typing activity)
-│   ├── macos.rs             Keychain, LaunchAgent, CGEventSource, NSStatusBar
-│   └── windows.rs           Credential Manager, Registry/Startup, GetLastInputInfo
-└── ui/
-    ├── mod.rs               eframe app shell & Live / Studio mode switcher
-    ├── live.rs              Stream-time control deck (expressions, actions, presets, hotkeys)
-    ├── studio.rs            Setup guide, OBS, Mic (with threshold marker), Light, Motion, App
-    └── crop.rs              Interactive light-sampling crop editor
+        ui/  ──────── reads snapshots, calls services ────────┐
+        cli.rs ── socket ── services/control                  │
+                                                              ▼
+   services/obs     services/voice     services/typing    state.rs
+   (WebSocket)      (microphone)       (keyboard)         Settings · Status
+        │                │                  │             Controls · Preferences
+        └────────────────┴── Signals ───────┘             Signals
+                              │                               │
+                              ▼                               │
+                    services/render  ◄────────────────────────┘
+                    (own thread, 30 or 60 FPS)
+                              │
+                     engine/ (animation → graph → renderer)
+                              │
+                    ┌─────────┴─────────┐
+                 preview           output/ (AvatarOutput)
+                                   Syphon · Spout2 · window capture
 ```
 
----
+## Modules
 
-## Key Abstractions
+| Path | Responsibility |
+| --- | --- |
+| `main.rs`, `cli.rs` | Start, shutdown, command line |
+| `data.rs` | Every file name in the data folder, atomic writes |
+| `settings.rs` | Typed `Settings` with limits; repairs a damaged `settings.json` value by value |
+| `state.rs` | `AppState`: everything more than one part of the program needs, and saving it |
+| `library.rs` | Characters on disk: seeding, scanning, importing, resetting |
+| `lighting.rs` | Scene light from a picture of the background |
+| `engine/` | Character format, animation, signal graph and GPU rendering. Knows neither services nor window |
+| `output/` | `AvatarOutput`, implemented by Syphon and Spout2 |
+| `platform/` | Password store, start at login, keyboard activity, names of things per system |
+| `services/obs/` | `mod.rs` decides when to connect, `session.rs` is one connection, `mic.rs` the level |
+| `services/render/` | `live.rs` frame loop, `loader.rs` loads in the background, `watch.rs` notices changed files |
+| `services/` (others) | `voice`, `typing`, `lipsync`, `hotkeys`, `control` (socket), `characters` (slow library work) |
+| `ui/` | One file per view; `setup/` has one per tab, `studio/` one per pane |
 
-### 1. Cross-Platform Texture Output (`AvatarOutput`)
+## Rules
 
-```rust
-pub trait AvatarOutput: Send {
-    fn start(&mut self) -> anyhow::Result<()>;
-    fn publish(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> anyhow::Result<()>;
-    fn stop(&mut self);
-}
-```
+**Dependencies point one way:** `ui` → `services` → `state` → `engine`, `platform`. A service never imports from `ui`, and `engine` never from `services`.
 
-### 2. Per-Channel Animation Priority Stack
+**State has one owner.** `AppState` holds `Observable` values. `update` changes one and wakes readers only if something is different; `get` returns an `Arc` snapshot, so nobody holds a lock while working. Changes go through `configure`, which refuses invalid settings. Saving happens on a writer thread shortly after the last change, and at once with `flush`. Values that change many times a second (levels, light) are in `Signals` and wake nobody.
 
-Every channel (`head`, `nod`, `eyes`, `blink`, `mouth`, `hood`, `arms`, `expression`) resolves independently from highest to lowest priority:
+**Views are functions of a `Context`.** The window takes one snapshot per frame and passes it to every view. A view keeps only what is not a setting yet, such as half-typed text. To open another view it calls `cx.go(…)`; the window handles that after the frame. Building blocks in `ui/widgets.rs` take values and return changes, and know nothing about the program.
 
-1. **Manual Action** (Trigger / Toggle / Hold / Sequence)
-2. **Expression / Emotion** (Happy, Laugh, Wow, Smirk, Tired, Angry…)
-3. **Speech Reaction** (OBS mixer lip-sync)
-4. **Keyboard Activity** (macOS / Windows idle-time polling)
-5. **Idle Animation** (breathing, blinking, subtle gaze)
+**Nothing slow runs on the window or render thread.** Loading, importing and scanning have threads of their own. A new character replaces the old one only when all of it has loaded; until then, and after an error, the old one stays on screen.
 
-This allows combining states naturally (e.g., smiling and looking at the camera while typing and speaking).
+**Work is done once.** Within a character, layers share textures and pipelines (`Assets` in `renderer.rs`). The manifest is parsed again only after `character.json` changed. A failing output is retried every two seconds instead of every frame. Without a visible window or a receiver nothing is rendered.
 
----
+**Interfaces only where there are several implementations.** That is `AvatarOutput`. Everything else is a plain type.
 
-## UI Modes
+## Animation priority
 
-- **Live Mode** (used while streaming):
-  - Large live GPU preview (exact same texture sent to OBS)
-  - Expression buttons (Trigger, Toggle, Hold, Preset, Sequence)
-  - Action buttons (Look at camera, Typing, Drink coffee, Wave…)
-  - Bottom bar: live mic level meter, Auto Light toggle, Pause, Settings switch
-  - Future-ready for global hotkeys, MIDI, and Stream Deck
-- **Studio Mode** (used for setup & tweaking):
-  - 5-step Setup Guide
-  - Character manager & read-only rig view
-  - OBS WebSocket connection & source tracking (adapted for Syphon/Spout2 sources)
-  - Mic meter with visual open/close (`-4 dB` hysteresis) threshold marker
-  - Ambient lighting & interactive crop editor
+Every channel is resolved separately, highest first: value held by hand, action, expression, speech, keyboard, idle motion.
 
----
+## Compatibility
 
-## Data and Compatibility
+- `settings.json` keeps the names of v0.1.0. That version refuses to start on a key it does not know, so window preferences are in `ui.json`.
+- The JSON printed by the command line is an interface for scripts and agents: add fields, do not rename them.
+- Windows needs the DX12 backend because Spout2 shares Direct3D textures (`engine/gpu.rs`).
 
-- Characters are data folders described by one `character.json`, discovered at runtime; none is compiled into the program.
+## Extending
+
+- **Setting:** field and default in `settings.rs`, a limit in `check()`, a row in `ui/setup/`.
+- **Output:** implement `AvatarOutput`, return it from `output::create()`.
+- **Service:** a module in `services/`, started in `Services::start`; results go to `Status` or `Signals`.
+- **Setup tab:** a file in `ui/setup/`, a `Tab`.
+
+## Tests
+
+`cargo test` needs no GPU. `cargo test -- --include-ignored` adds rendering and the live window. `ui/view_test.rs` operates the real window without a screen; `UI_DIR=<folder>` saves pictures of every view. `services/obs/server_test.rs` runs the connection against a stand-in for OBS.

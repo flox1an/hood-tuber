@@ -1,5 +1,4 @@
 //! Design tokens ported from NosTube Native's `ui_controls.rs` and `accent.rs`.
-#![allow(dead_code)]
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke};
 
@@ -45,6 +44,22 @@ pub const DANGER_TEXT: Color32 = Color32::from_rgb(0xfc, 0xa5, 0xa5);
 pub const CARD_RADIUS: CornerRadius = CornerRadius::same(10);
 pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(8);
 pub const BUTTON_RADIUS: CornerRadius = CornerRadius::same(7);
+
+/// Panels around the preview.
+pub fn panel(fill: Color32, margin: Margin) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .inner_margin(margin)
+        .stroke(Stroke::new(1.0_f32, DIVIDER))
+}
+/// The panel with settings on the right.
+pub fn side_panel() -> egui::Frame {
+    panel(CONTENT_PANEL_BG, Margin::symmetric(16, 14))
+}
+/// The area behind the preview.
+pub fn canvas() -> egui::Frame {
+    egui::Frame::new().fill(WINDOW_BG).inner_margin(Margin::same(16))
+}
 
 pub fn apply_theme(ctx: &egui::Context) {
     load_system_fonts(ctx);

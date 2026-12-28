@@ -1,11 +1,6 @@
-use super::{
-    graph::Graph,
-    package::{asset, Layer},
-    renderer::decode_avatar_png,
-};
+use super::{graph::Graph, package::Layer};
 use anyhow::Result;
 use eframe::wgpu::*;
-use std::{fs, path::Path};
 
 // A complex multiplier (uniform scale + rotation) and a translation.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +33,32 @@ impl Transform {
         [a * k, -b * k, (-a * x - b * y) * k, (b * x - a * y) * k]
     }
 }
+/// Bindings of the placement of a layer: transform, weight map and clip.
+pub fn layout(device: &Device) -> BindGroupLayout {
+    let entry = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: if binding == 0 {
+            BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            }
+        } else {
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            }
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[entry(0), entry(1), entry(2)],
+    })
+}
+
 pub struct Placement {
     pub group: BindGroup,
     buffer: Buffer,
@@ -60,35 +81,10 @@ impl Placement {
             || l.params != [0.; 4]
             || !l.signals.is_empty()
     }
-    pub fn layout(device: &Device) -> BindGroupLayout {
-        let entry = |binding| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: if binding == 0 {
-                BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                }
-            } else {
-                BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                }
-            },
-            count: None,
-        };
-        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[entry(0), entry(1), entry(2)],
-        })
-    }
     pub fn new(
         device: &Device,
-        queue: &Queue,
         layout: &BindGroupLayout,
-        dir: &Path,
+        [mask, clip]: [&TextureView; 2],
         l: &Layer,
         parent: Option<usize>,
         graph: &Graph,
@@ -103,49 +99,6 @@ impl Placement {
             .iter()
             .map(|name| graph.index(name))
             .collect::<Result<_>>()?;
-        // The weight map keeps RGB so a shader can read three channels.
-        let texture = |file: &Option<String>, channels: u32| -> Result<TextureView> {
-            let (width, height, data) = if let Some(name) = file {
-                let (w, h, rgba, _) = decode_avatar_png(&fs::read(asset(dir, name)?)?)?;
-                let data = match channels {
-                    1 => rgba.into_iter().step_by(4).collect::<Vec<_>>(),
-                    _ => rgba,
-                };
-                (w, h, data)
-            } else {
-                (1, 1, vec![255; channels as usize])
-            };
-            let size = Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            };
-            let tex = device.create_texture(&TextureDescriptor {
-                label: None,
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: if channels == 1 {
-                    TextureFormat::R8Unorm
-                } else {
-                    TextureFormat::Rgba8Unorm
-                },
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                tex.as_image_copy(),
-                &data,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * channels),
-                    rows_per_image: None,
-                },
-                size,
-            );
-            Ok(tex.create_view(&Default::default()))
-        };
         let buffer = device.create_buffer(&BufferDescriptor {
             label: None,
             size: 80,
@@ -162,11 +115,11 @@ impl Placement {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::TextureView(&texture(&l.mask, 4)?),
+                    resource: BindingResource::TextureView(mask),
                 },
                 BindGroupEntry {
                     binding: 2,
-                    resource: BindingResource::TextureView(&texture(&l.clip, 1)?),
+                    resource: BindingResource::TextureView(clip),
                 },
             ],
         });

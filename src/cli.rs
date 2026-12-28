@@ -1,5 +1,5 @@
 //! Commands for people and agents: manage the library and talk to the running app.
-use crate::{config, engine::offline, models};
+use crate::{data::DataDir, engine::offline, library::Library};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 #[cfg(unix)]
@@ -9,7 +9,6 @@ use uds_windows::UnixStream;
 use std::{
     fs,
     io::{BufRead, BufReader, ErrorKind, Write},
-    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -28,13 +27,9 @@ const GUIDE_FILES: &[(&str, &str)] = &[
     ("poses.json", include_str!("../examples/poses.json")),
 ];
 
-pub fn socket_path(settings: &Path) -> PathBuf {
-    settings.with_file_name("control.sock")
-}
-
 /// Sends one request to the running app; `None` if it is not running.
-fn ask(settings: &Path, request: &Value) -> Result<Option<Value>> {
-    let mut stream = match UnixStream::connect(socket_path(settings)) {
+fn ask(data: &DataDir, request: &Value) -> Result<Option<Value>> {
+    let mut stream = match UnixStream::connect(data.socket()) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             return Ok(None)
@@ -61,12 +56,12 @@ fn guide(topic: Option<&str>) -> Result<()> {
         let file = GUIDE_FILES.iter().find(|(n, _)| *n == name);
         return print(file.with_context(|| format!("No guide file {name}"))?.1);
     }
-    let (settings, _) = config::load()?;
+    let data = DataDir::locate()?;
     let names: Vec<_> = GUIDE_FILES.iter().map(|(n, _)| *n).collect();
     print(&format!(
         "<!-- This installation\n  program: {}\n  library: {}\n  files:   hoodtuber guide <{}>\n-->\n\n{GUIDE}",
         std::env::current_exe()?.display(),
-        config::models_dir(&settings).display(),
+        data.models().display(),
         names.join("|"),
     ))
 }
@@ -77,12 +72,13 @@ pub fn run(args: &[String]) -> Result<Value> {
         guide(rest.first().copied())?;
         return Ok(Value::Null);
     }
-    let (settings, _) = config::load()?;
-    let root = config::models_dir(&settings);
+    let data = DataDir::locate()?;
+    let library = Library::open(data.clone());
+    let root = data.models();
     // A running app learns about new characters; without one there is nothing to tell.
-    let announce = || ask(&settings, &json!({"cmd":"rescan"})).map(|r| r.is_some());
+    let announce = || ask(&data, &json!({"cmd":"rescan"})).map(|r| r.is_some());
     let live = |request: Value| -> Result<Value> {
-        let reply = ask(&settings, &request)?.context("HoodTuber is not running")?;
+        let reply = ask(&data, &request)?.context("HoodTuber is not running")?;
         ensure!(
             reply["ok"] == true,
             "{}",
@@ -92,23 +88,26 @@ pub fn run(args: &[String]) -> Result<Value> {
     };
     Ok(match words.as_slice() {
         ["models"] => {
-            let found: Vec<Value> = models::scan(&settings)?
+            let found: Vec<Value> = library
+                .scan()?
                 .into_iter()
-                .map(|mut m| {
-                    m["path"] = json!(root.join(m["id"].as_str().unwrap_or("")));
-                    m
+                .map(|m| {
+                    let path = root.join(&m.id);
+                    let mut entry = json!(m);
+                    entry["path"] = json!(path);
+                    entry
                 })
                 .collect();
             json!({"ok":true,"library":root,"models":found})
         }
         ["new", image, name] => {
             let bytes = fs::read(image).with_context(|| format!("Cannot read {image}"))?;
-            let id = models::import(&settings, &format!("{name}.png"), &bytes)?;
+            let id = library.import(&format!("{name}.png"), &bytes)?;
             json!({"ok":true,"id":id,"path":root.join(&id),"appNotified":announce()?})
         }
         ["install", source] | ["install", source, "--replace"] => {
             let source = fs::canonicalize(source)?;
-            let id = models::add(&settings, &source, words.len() == 3, |staged| {
+            let id = library.add(&source, words.len() == 3, |staged| {
                 offline::run(&["validate".into(), staged.to_string_lossy().into_owned()])
                     .map(drop)
             })?;

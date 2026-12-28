@@ -2,9 +2,22 @@
 //! - macOS: Carbon (`Ctrl+Option+1..9` for actions, `Ctrl+Option+Shift+1..7` for expressions)
 //! - Windows: Win32 `RegisterHotKey` (`Ctrl+Alt+1..9` for actions, `Ctrl+Alt+Shift+1..7` for expressions)
 
-use super::RenderMsg;
+use super::render::Renderer;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::engine::animation::Expression;
-use std::sync::mpsc::Sender;
+
+/// Ids from here on are expressions, those below are actions.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const EXPRESSIONS: usize = 100;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn play(renderer: &Renderer, id: usize) {
+    if id < EXPRESSIONS {
+        renderer.action(id);
+    } else if let Some(e) = Expression::ALL.get(id - EXPRESSIONS) {
+        renderer.set_expression(*e);
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -68,7 +81,7 @@ mod imp {
             signature: 0,
             id: 0,
         };
-        // SAFETY: Carbon writes one HotKeyId; `data` is the sender leaked in `register`.
+        // SAFETY: Carbon writes one HotKeyId; `data` is the renderer leaked in `register`.
         unsafe {
             if GetEventParameter(
                 event,
@@ -82,24 +95,13 @@ mod imp {
             {
                 return -1;
             }
-            let tx = &*(data as *const Sender<RenderMsg>);
-            let n = (id.id % 100) as usize;
-            let msg = if id.id < 100 {
-                Some(RenderMsg::Action(n))
-            } else {
-                Expression::ALL
-                    .get(n)
-                    .map(|e| RenderMsg::SetExpression(*e))
-            };
-            if let Some(msg) = msg {
-                let _ = tx.send(msg);
-            }
+            play(&*(data as *const Renderer), id.id as usize);
         }
         0
     }
 
-    pub fn register(tx: Sender<RenderMsg>) -> usize {
-        let data = Box::into_raw(Box::new(tx)).cast::<c_void>();
+    pub fn register(renderer: Renderer) -> usize {
+        let data = Box::into_raw(Box::new(renderer)).cast::<c_void>();
         let spec = EventTypeSpec {
             class: four(b"keyb"),
             kind: 5, // kEventHotKeyPressed
@@ -113,7 +115,7 @@ mod imp {
             }
             let actions = (0..DIGITS.len()).map(|i| (DIGITS[i], CONTROL | OPTION, i as u32));
             let moods = (0..Expression::ALL.len())
-                .map(|i| (DIGITS[i], CONTROL | OPTION | SHIFT, 100 + i as u32));
+                .map(|i| (DIGITS[i], CONTROL | OPTION | SHIFT, (EXPRESSIONS + i) as u32));
             for (code, modifiers, id) in actions.chain(moods) {
                 let mut out = std::ptr::null_mut();
                 let key = HotKeyId {
@@ -143,7 +145,7 @@ mod imp {
         },
     };
 
-    pub fn register(tx: Sender<RenderMsg>) -> usize {
+    pub fn register(renderer: Renderer) -> usize {
         let (ready_tx, ready_rx) = mpsc::channel();
         thread::spawn(move || {
             let mut failed = 0usize;
@@ -157,7 +159,7 @@ mod imp {
             for i in 0..Expression::ALL.len().min(9) {
                 let vk = 0x31u32 + i as u32;
                 if unsafe {
-                    RegisterHotKey(HWND::default(), 100 + i as i32, base | MOD_SHIFT, vk)
+                    RegisterHotKey(HWND::default(), (EXPRESSIONS + i) as i32, base | MOD_SHIFT, vk)
                 }
                 .is_err()
                 {
@@ -169,20 +171,7 @@ mod imp {
             let mut msg = MSG::default();
             while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.0 > 0 {
                 if msg.message == WM_HOTKEY {
-                    let id = msg.wParam.0;
-                    let n = id % 100;
-                    let event = if id < 100 {
-                        Some(RenderMsg::Action(n))
-                    } else {
-                        Expression::ALL
-                            .get(n)
-                            .map(|e| RenderMsg::SetExpression(*e))
-                    };
-                    if let Some(event) = event {
-                        if tx.send(event).is_err() {
-                            break;
-                        }
-                    }
+                    play(&renderer, msg.wParam.0);
                 }
             }
         });
@@ -192,13 +181,13 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
-    use super::*;
-    pub fn register(_tx: Sender<RenderMsg>) -> usize {
+    use super::Renderer;
+    pub fn register(_renderer: Renderer) -> usize {
         0
     }
 }
 
 /// Registers system-wide shortcuts. Returns how many shortcuts another application already holds.
-pub fn register(tx: Sender<RenderMsg>) -> usize {
-    imp::register(tx)
+pub fn register(renderer: Renderer) -> usize {
+    imp::register(renderer)
 }

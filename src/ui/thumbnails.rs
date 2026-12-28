@@ -1,7 +1,9 @@
 //! Pictures of the characters for the model picker, decoded off the UI thread.
-use crate::{engine::package, models};
+use crate::{
+    engine::{image, package},
+    library::{Library, ModelInfo},
+};
 use eframe::egui;
-use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -10,47 +12,60 @@ use std::{
 
 const SIZE: usize = 144;
 
-#[derive(Default)]
+type Picture = (String, egui::ColorImage);
+
 pub struct Thumbnails {
     textures: HashMap<String, egui::TextureHandle>,
-    requested: HashSet<String>,
-    pending: Vec<mpsc::Receiver<(String, egui::ColorImage)>>,
+    requested: HashSet<(String, u64)>,
+    tx: mpsc::Sender<Picture>,
+    rx: mpsc::Receiver<Picture>,
+}
+
+impl Default for Thumbnails {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            textures: HashMap::new(),
+            requested: HashSet::new(),
+            tx,
+            rx,
+        }
+    }
 }
 
 impl Thumbnails {
     /// Starts decoding pictures for models seen for the first time.
-    pub fn refresh(&mut self, ctx: &egui::Context, file: &Path, models: &[Value]) {
+    pub fn refresh(&mut self, ctx: &egui::Context, library: &Library, models: &[ModelInfo]) {
         let new: Vec<String> = models
             .iter()
-            .filter_map(|m| Some((m["id"].as_str()?, &m["stamp"])))
-            .filter(|(id, stamp)| self.requested.insert(format!("{id}/{stamp}")))
-            .map(|(id, _)| id.to_owned())
+            .filter(|m| self.requested.insert((m.id.clone(), m.stamp)))
+            .map(|m| m.id.clone())
             .collect();
         if !new.is_empty() {
-            let (tx, rx) = mpsc::channel();
-            let (file, ctx) = (file.to_owned(), ctx.clone());
+            let (tx, library, ctx) = (self.tx.clone(), library.clone(), ctx.clone());
             std::thread::spawn(move || {
                 for id in new {
-                    let image = models::folder(&file, &id).ok().and_then(|d| load(&d));
+                    let image = library.folder(&id).ok().and_then(|d| load(&d));
                     if let Some(image) = image {
                         let _ = tx.send((id, image));
                         ctx.request_repaint();
                     }
                 }
             });
-            self.pending.push(rx);
         }
-        for rx in &self.pending {
-            for (id, image) in rx.try_iter() {
-                let texture = ctx.load_texture(&id, image, egui::TextureOptions::LINEAR);
-                self.textures.insert(id, texture);
-            }
+        for (id, image) in self.rx.try_iter() {
+            let texture = ctx.load_texture(&id, image, egui::TextureOptions::LINEAR);
+            self.textures.insert(id, texture);
         }
     }
 
     pub fn card(&self, ui: &mut egui::Ui, id: &str, name: &str, selected: bool) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(86.0, 106.0), egui::Sense::click());
+        response.widget_info(|| {
+            let kind = egui::WidgetType::RadioButton;
+            egui::WidgetInfo::selected(kind, ui.is_enabled(), selected, name)
+        });
         let visuals = ui.visuals();
         let fill = if response.hovered() {
             visuals.widgets.hovered.weak_bg_fill
@@ -93,16 +108,8 @@ fn load(dir: &Path) -> Option<egui::ColorImage> {
         .or_else(|| dir.join("avatar.png").is_file().then(|| "avatar.png".to_owned()))
         .or_else(|| m.layers.first().map(|l| l.image.clone()))?;
     let bytes = std::fs::read(package::asset(dir, &name).ok()?).ok()?;
-    models::check_png(&bytes).ok()?;
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let (w, h, channels) = (info.width as usize, info.height as usize, info.color_type.samples());
-    if channels != 4 && channels != 2 {
-        return None;
-    }
+    let image = image::decode(&bytes).ok()?;
+    let (w, h) = (image.width as usize, image.height as usize);
     let side = w.max(h);
     let mut pixels = Vec::with_capacity(SIZE * SIZE);
     for y in 0..SIZE {
@@ -118,12 +125,10 @@ fn load(dir: &Path) -> Option<egui::ColorImage> {
                     if px >= w || py >= h {
                         continue;
                     }
-                    let p = &buf[(py * w + px) * channels..][..channels];
-                    let a = p[channels - 1] as u32;
-                    for c in 0..3 {
-                        sum[c] += p[if channels == 4 { c } else { 0 }] as u32 * a / 255;
+                    let p = &image.rgba[(py * w + px) * 4..][..4];
+                    for (sum, value) in sum.iter_mut().zip(p) {
+                        *sum += u32::from(*value);
                     }
-                    sum[3] += a;
                 }
             }
             let [r, g, b, a] = sum.map(|v| (v / count) as u8);

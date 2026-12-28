@@ -18,6 +18,9 @@ mod fallback;
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use fallback::*;
 
+/// Whether [`key_pressed_recently`] can answer at all.
+pub const SEES_KEYBOARD: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
 pub const fn output_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {

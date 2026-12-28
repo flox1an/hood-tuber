@@ -1,76 +1,28 @@
-mod models;
+//! HoodTuber. See ARCHITECTURE.md for how the modules fit together.
+// The types of the graphics library nest deeper than the default allows.
+#![recursion_limit = "256"]
 #[cfg(target_os = "macos")]
 #[macro_use]
 extern crate objc;
 mod cli;
-mod config;
+mod data;
 mod engine;
+mod library;
 mod lighting;
-mod obs;
 mod output;
 mod platform;
+mod services;
+mod settings;
+mod state;
 mod ui;
-mod voice;
 use anyhow::{bail, Result};
+use data::DataDir;
+use library::Library;
 use serde_json::{json, Value};
-use std::{
-    env,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-use tokio::sync::{broadcast, mpsc};
-
-type Event = (&'static str, Value);
-type Shared = Arc<App>;
-
-struct App {
-    capabilities: std::sync::atomic::AtomicU8,
-    file: PathBuf,
-    settings: Mutex<Value>,
-    status: Mutex<Value>,
-    geo: Mutex<Value>,
-    bus: broadcast::Sender<Event>,
-    cmd: mpsc::UnboundedSender<Action>,
-}
-
-enum Action {
-    Connect(String),
-    Disconnect,
-    Forget,
-}
-
-impl App {
-    fn get(&self) -> Value {
-        self.settings.lock().unwrap().clone()
-    }
-    fn send(&self, k: &'static str, v: Value) {
-        let _ = self.bus.send((k, v));
-    }
-    fn report(&self, patch: Value) {
-        let mut st = self.status.lock().unwrap();
-        let Some(obj) = patch.as_object() else {
-            return;
-        };
-        let mut changed = false;
-        for (k, v) in obj {
-            if st.get(k) != Some(v) {
-                st[k] = v.clone();
-                changed = true;
-            }
-        }
-        if changed {
-            self.send("status", st.clone());
-        }
-    }
-    fn patch(&self, patch: Value, internal: bool) -> Result<()> {
-        let mut cfg = self.settings.lock().unwrap();
-        let next = config::merge(&cfg, &patch, internal)?;
-        config::store(&self.file, &next)?;
-        *cfg = next;
-        self.send("settings", cfg.clone());
-        Ok(())
-    }
-}
+use services::Services;
+use settings::Settings;
+use state::{AppState, Shared, Status};
+use std::env;
 
 /// Returns false if the arguments only asked for information.
 fn parse_args() -> Result<bool> {
@@ -115,89 +67,87 @@ OPTIONS:
     }
 }
 
-fn main() -> Result<()> {
-    if matches!(env::args().nth(1).as_deref(), Some("validate" | "render" | "bench")) {
-        match engine::offline::run(&env::args().skip(1).collect::<Vec<_>>()) {
-            Ok(result) => println!("{result}"),
-            Err(error) => {
-                eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
-                std::process::exit(1);
-            }
+/// Runs a command that prints one JSON line and ends.
+fn report(result: Result<Value>) -> Result<()> {
+    match result {
+        Ok(Value::Null) => {}
+        Ok(result) => println!("{result}"),
+        Err(error) => {
+            eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
+            std::process::exit(1);
         }
-        return Ok(());
     }
+    Ok(())
+}
+
+fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.first().is_some_and(|a| cli::COMMANDS.contains(&a.as_str())) {
-        match cli::run(&args) {
-            Ok(Value::Null) => {}
-            Ok(result) => println!("{result}"),
-            Err(error) => {
-                eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
-                std::process::exit(1);
-            }
-        }
-        return Ok(());
+    match args.first().map(String::as_str) {
+        Some("validate" | "render" | "bench") => return report(engine::offline::run(&args)),
+        Some(command) if cli::COMMANDS.contains(&command) => return report(cli::run(&args)),
+        _ => {}
     }
     if !parse_args()? {
         return Ok(());
     }
-    let (file, cfg) = config::load()?;
+    let data = DataDir::locate()?;
     // One instance per data folder. The lock ends with the process.
-    let lock = std::fs::File::create(file.with_file_name("instance.lock"))?;
+    let lock = std::fs::File::create(data.lock())?;
     if lock.try_lock().is_err() {
         eprintln!("HoodTuber is already running.");
         return Ok(());
     }
-    if let Some(bundled) = models::bundled_dir() {
-        if let Err(error) = models::seed(&bundled, &file) {
-            eprintln!("Could not install the shipped characters: {error:#}");
-        }
-    }
-    let initial_models = models::scan(&file)?;
-    let mut cfg = cfg;
-    match models::resolve(&initial_models, cfg["model"].as_str().unwrap_or("")) {
-        Some(id) if cfg["model"] != id => {
-            cfg["model"] = id.into();
-            config::store(&file, &cfg)?;
-        }
-        Some(_) => {}
-        None => eprintln!("No characters found in {}", config::models_dir(&file).display()),
-    }
-    let caps = models::capabilities(&file, &cfg);
-    let (cmd, rx) = mpsc::unbounded_channel();
-    let app = Arc::new(App {
-        capabilities: std::sync::atomic::AtomicU8::new(caps),
-        file,
-        settings: Mutex::new(cfg),
-        status: Mutex::new(json!({
-            "connected": false,
-            "message": "OBS disconnected",
-            "inputs": [],
-            "scenes": [],
-            "light": "",
-            "autostart": platform::startup_enabled(),
-            "models": initial_models,
-            "sourceFeedback": ""
-        })),
-        geo: Mutex::new(Value::Null),
-        bus: broadcast::channel(256).0,
-        cmd,
-    });
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(3)
+    let state = open_state(data)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?;
-    let _enter = rt.enter();
-    rt.spawn(obs::run(app.clone(), rx));
-    rt.spawn(platform::typing(app.clone()));
-
+    let _enter = runtime.enter();
     println!("HoodTuber {}", env!("CARGO_PKG_VERSION"));
-    println!("  Settings: {}", app.file.display());
-    rt.spawn(async {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            println!("\nShutting down HoodTuber...");
-            std::process::exit(0);
+    println!("  Settings: {}", state.data.settings().display());
+    runtime.spawn(stop_on_signal(state.clone()));
+    let result = ui::run(Services::start(state.clone()));
+    state.flush();
+    result
+}
+
+/// Reads settings and library and picks the character to start with.
+fn open_state(data: DataDir) -> Result<Shared> {
+    let mut settings = Settings::load(&data)?;
+    let library = Library::open(data);
+    if let Err(error) = library.seed() {
+        eprintln!("Could not install the shipped characters: {error:#}");
+    }
+    let models = library.scan()?;
+    match library::resolve(&models, &settings.model) {
+        Some(id) => settings.model = id,
+        None => eprintln!("No characters found in {}", library.data().models().display()),
+    }
+    let status = Status {
+        message: "OBS disconnected".into(),
+        autostart: platform::startup_enabled(),
+        models,
+        ..Default::default()
+    };
+    Ok(AppState::new(library, settings, status))
+}
+
+/// Ctrl+C and `kill` end the program without losing the last change.
+async fn stop_on_signal(state: Shared) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let Ok(mut terminate) = signal(SignalKind::terminate()) else { return };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
         }
-    });
-    ui::run(app)
+    }
+    #[cfg(not(unix))]
+    if tokio::signal::ctrl_c().await.is_err() {
+        return;
+    }
+    println!("\nShutting down HoodTuber...");
+    state.flush();
+    std::process::exit(0);
 }

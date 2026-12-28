@@ -44,3 +44,21 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked
+
+  # Spout, Syphon and the platform code exist only there.
+  other-systems:
+    name: Compile (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --locked --tests

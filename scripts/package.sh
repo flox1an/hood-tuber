@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked --release
+VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
 app="dist/HoodTuber.app"
 resources="$app/Contents/Resources"
 iconset=target/HoodTuber.iconset
@@ -33,8 +34,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.hoodtuber</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>HoodTuber.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>${VERSION}</string>
+<key>CFBundleShortVersionString</key><string>${VERSION}</string>
 <key>NSMicrophoneUsageDescription</key><string>Only used to shape the mouth of your avatar while you speak.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

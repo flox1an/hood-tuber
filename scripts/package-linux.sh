@@ -11,7 +11,7 @@ rm -rf "$DIST"
 mkdir -p "$DIST"
 
 cp "$ROOT/target/release/hoodtuber" "$DIST/hoodtuber"
-cp -R "$ROOT/character" "$DIST/characters"
+rsync -a --exclude plates --exclude '.*' "$ROOT/character/" "$DIST/characters/"
 cp "$ROOT/assets/icon.png" "$DIST/icon.png"
 cp "$ROOT/README.md" "$DIST/README.md"
 

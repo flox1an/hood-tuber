@@ -12,6 +12,8 @@ try {
 
     Copy-Item "target\release\hoodtuber.exe" (Join-Path $Dist "hoodtuber.exe")
     Copy-Item -Recurse "character" (Join-Path $Dist "characters")
+    Get-ChildItem -Path (Join-Path $Dist "characters") -Directory -Recurse -Filter "plates" | Remove-Item -Recurse -Force
+    Get-ChildItem -Path (Join-Path $Dist "characters") -Force -Recurse -Filter ".*" | Remove-Item -Recurse -Force
     Copy-Item "README.md" (Join-Path $Dist "README.md")
 
     $Zip = Join-Path $Root "dist\HoodTuber-Windows.zip"

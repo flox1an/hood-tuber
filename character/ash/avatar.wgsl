@@ -61,9 +61,12 @@ fn eye(p: vec2<f32>, base: vec3<f32>, right: bool, droop: f32) -> vec3<f32> {
     // Subdued, calm iris tracking inside the inked lash line.
     let gaze = u.motion0.z * (1.0 - u.motion0.w);
     let iris = band(x, 28.0, 56.0) * band(y - 2.0, 22.0, 48.0);
-    let offset = vec2<f32>(6.5 * gaze, 2.5 * u.extra.z - 4.5 * u.motion0.w - 0.6 * gaze);
+    // Signed attention: positive looks up towards the cloud, negative lights the print.
+    let offset = vec2<f32>(6.5 * gaze, 2.5 * u.extra.z - 4.5 * u.motion0.w - 0.6 * gaze)
+               + vec2<f32>(9.0, -8.0) * max(u.extra.y, 0.0) * (1.0 - u.motion0.w);
     var rgb = art(p - iris * offset).rgb;
-    let raw_blink = u.motion1.x * select(1.0, 1.0 - u.hair.z, right);
+    // Close both eyes for the full sleep toggle, even during a wink.
+    let raw_blink = max(u.extra.w, u.motion1.x * select(1.0, 1.0 - u.hair.z, right));
     let lid_state = max(raw_blink, droop * select(1.0, 1.0 - 0.6 * u.hair.z, right));
     if lid_state < 0.001 { return rgb; }
 
@@ -85,9 +88,23 @@ fn eye(p: vec2<f32>, base: vec3<f32>, right: bool, droop: f32) -> vec3<f32> {
         bottom = 709.0 - 0.0085 * db * db;
         edge = min(s - 843.0, 983.0 - s - 0.35 * max(664.0 - p.y, 0.0));
     }
-    let zone = smoothstep(top - 4.0, top + 1.5, p.y)
+    var zone = smoothstep(top - 4.0, top + 1.5, p.y)
              * (1.0 - smoothstep(bottom - 1.5, bottom + 8.0, p.y))
              * smoothstep(-1.5, 1.5, edge);
+    // A held blink needs to cover the fine lower lashes but keep the crease and fringe.
+    let asleep = smoothstep(0.65, 1.0, u.extra.w);
+    if asleep > 0.0 {
+        let lower = select(712.0, 700.0, right);
+        let dx = s - select(913.0, 1143.0, right);
+        let outer = select(s - 848.0, 1207.0 - s, right);
+        let inner = select(981.0 - s - 0.62 * max(652.0 - p.y, 0.0), s - 1076.0, right);
+        let upper = select(620.0, 608.0, right) + 0.0052 * dx * dx;
+        let under = lower - 0.0075 * dx * dx + 8.0;
+        let mask = smoothstep(upper - 1.0, upper + 1.0, p.y)
+                 * (1.0 - smoothstep(under - 6.0, under + 5.0, p.y))
+                 * smoothstep(-1.0, 1.0, min(inner, outer));
+        zone = mix(zone, mask, asleep);
+    }
     let lid = 14.0 - 0.0032 * x * x;
     let high = mix(-56.0, lid, lid_state);
     let low = mix(54.0, lid, smoothstep(0.45, 1.0, raw_blink));
@@ -95,7 +112,8 @@ fn eye(p: vec2<f32>, base: vec3<f32>, right: bool, droop: f32) -> vec3<f32> {
         smoothstep(0.84, 1.0, raw_blink),
         max(1.0 - smoothstep(high - 2.0, high + 1.5, y), smoothstep(low - 2.0, low + 2.0, y))
     );
-    let skin = u.skin_lighting.rgb - vec3<f32>(0.008, 0.036, 0.028) * smoothstep(4.0, 50.0, y);
+    let skin = u.skin_lighting.rgb - vec3<f32>(0.008, 0.036, 0.028) * smoothstep(4.0, 50.0, y)
+             - asleep * vec3<f32>(0.068, 0.076, 0.071) * (1.0 - smoothstep(-40.0, 12.0, y));
     let ink = vec3<f32>(0.09, 0.085, 0.085);
     let thickness = 1.6 + 2.6 * band(x - 6.0, 22.0, 62.0);
     let lash = band(y - high, thickness - 0.7, thickness + 1.0) * band(x - 2.0, 54.0, 66.0);
@@ -147,14 +165,99 @@ fn shoe_ceiling(x: f32) -> f32 {
     return mix(mix(y_left, 1718.0, tl), y_right, tr);
 }
 
+// Sample the original ink in garment space, so even the fine spikes follow the fabric.
+fn print_mask(p: vec2<f32>, value: f32) -> f32 {
+    let d = p - vec2<f32>(1035.0, 1170.0);
+    let cords = band(abs(d.x) - 104.0, 8.0, 14.0) * band(d.y - 74.0, 14.0, 24.0);
+    return smoothstep(0.27, 0.53, value) * (1.0 - cords)
+         * band(d.x, 170.0, 184.0) * band(d.y, 182.0, 197.0);
+}
+
+fn lit_print(p: vec2<f32>, rgb: vec3<f32>, power: f32) -> vec3<f32> {
+    let d = p - vec2<f32>(1035.0, 1170.0);
+    if abs(d.x) > 226.0 || abs(d.y) > 240.0 { return rgb; }
+    let ink = print_mask(p, rgb.g);
+    var halo = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * 2.4;
+        let q = p + vec2<f32>(cos(a), sin(a)) * (5.0 + f32(i) * 2.6);
+        halo += print_mask(q, art(q).g);
+    }
+    let spill = halo * 0.035 + 0.18 * band(length(d), 20.0, 220.0);
+    let light = mix(rgb + vec3<f32>(0.0, 0.86, 0.8) * spill, vec3<f32>(0.49, 1.0, 0.94), ink);
+    return mix(rgb, light, power);
+}
+
+// Warm paper, dark keyline and a shaded lower edge. All distances are in art pixels.
+fn thought_cloud(p: vec2<f32>, t: f32) -> vec4<f32> {
+    let bob = 10.0 * sin(t * 2.1);
+    let q = p - vec2<f32>(1572.0, 158.0 + bob);
+    var cloud = length(q - vec2<f32>(-124.0, 6.0)) - 76.0;
+    cloud = min(cloud, length(q - vec2<f32>(-66.0, -36.0)) - 87.0);
+    cloud = min(cloud, length(q - vec2<f32>(42.0, -38.0)) - 96.0);
+    cloud = min(cloud, length(q - vec2<f32>(125.0, 5.0)) - 81.0);
+    cloud = min(cloud, length(q - vec2<f32>(62.0, 44.0)) - 74.0);
+    cloud = min(cloud, length(q - vec2<f32>(-47.0, 39.0)) - 88.0);
+    let tail = min(length(q - vec2<f32>(-161.0, 131.0)) - 25.0,
+                   length(q - vec2<f32>(-217.0, 174.0 - 0.5 * bob)) - 13.0);
+    let edge = min(cloud, tail);
+    let alpha = 1.0 - smoothstep(8.0, 11.0, edge);
+    let pen = vec3<f32>(0.09, 0.085, 0.095);
+    let paper = vec3<f32>(1.0, 0.974, 0.918) - vec3<f32>(0.14, 0.15, 0.16)
+              * smoothstep(22.0, 96.0, q.y) * smoothstep(-18.0, -12.0, edge);
+    var dots = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        let beat = max(0.0, sin(t * 4.2 - f32(i) * 1.1));
+        let center = vec2<f32>(f32(i) * 77.0, 10.0 - 26.0 * beat);
+        dots = max(dots, 1.0 - smoothstep(20.0, 23.0, length(q - center) - 4.0 * beat));
+    }
+    let fill = (1.0 - smoothstep(-1.5, 1.5, edge)) * (1.0 - dots);
+    return vec4<f32>(mix(pen, paper, fill) * alpha, alpha);
+}
+
+// Three round-ended Zs rise in a staggered rhythm, matching the tilt of the hood.
+fn sleep_marks(p: vec2<f32>, t: f32) -> vec4<f32> {
+    var edge = 1000.0;
+    for (var i = 0; i < 3; i++) {
+        let k = f32(i);
+        let bob = sin(t * 1.25 - k * 0.9);
+        let center = vec2<f32>(1430.0 + k * 117.0, 425.0 - k * 158.0 - 15.0 * bob);
+        let q = rot2(p, center, -0.16 + 0.12 * bob) - center;
+        let r = 24.0 + 13.0 * k;
+        let bars = length(vec2<f32>(max(abs(q.x) - r, 0.0), abs(q.y) - r));
+        let diag = clamp(0.5 * (q.x - q.y), -r, r);
+        let slash = length(q - vec2<f32>(diag, -diag));
+        edge = min(edge, min(bars, slash) - 0.25 * r);
+    }
+    let alpha = 1.0 - smoothstep(6.0, 9.0, edge);
+    let rgb = mix(vec3<f32>(0.84, 0.88, 1.0), vec3<f32>(0.09, 0.085, 0.12), smoothstep(-1.5, 1.5, edge));
+    return vec4<f32>(rgb * alpha, alpha);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let neck = u.lip_neck.zw * px;
     var p = (in.uv - 0.5) * 2200.0 + vec2<f32>(1035.0, 1025.0);
 
-    // Layer 0 (params.x == 1): static transparent black floor shadow overlay extracted from the artwork.
+    // The overlay shares the base texture binding but draws only procedural marks.
+    if placement.params.x > 1.5 {
+        let s = placement.signals;
+        if s.y + u.extra.w <= 0.0 { return vec4<f32>(0.0); }
+        p.x -= 24.0 * s.z + 40.0 * u.hair.x + 6.5 * u.hair.y;
+        p.y -= 20.0 * u.extra.z - 3.5 * u.motion1.z * (1.0 - u.extra.w);
+        var marks = vec4<f32>(0.0);
+        if s.y > 0.0 && p.y < 400.0 {
+            marks += thought_cloud(p, s.x) * s.y;
+        }
+        if u.extra.w > 0.0 && p.y < 500.0 {
+            marks += sleep_marks(p, s.x) * u.extra.w;
+        }
+        return marks;
+    }
+
+    // Static transparent black floor shadow extracted from the artwork.
     if placement.params.x > 0.5 {
-        let sh = art(p).a * u.extra.y;
+        let sh = art(p).a * placement.signals.x;
         return vec4<f32>(0.0, 0.0, 0.0, sh);
     }
 
@@ -163,7 +266,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let leg_follow = placement.signals.y;
     let hoodie_morph = placement.signals.z;
     let droop = placement.signals.w;
-    let arm_drive = u.extra.w;
+    let arm_drive = mix(sway, hoodie_morph, 0.35);
     let p0 = p;
     let dx0 = p0.x - neck.x;
     let x0 = abs(dx0);
@@ -218,7 +321,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let roll = u.hair.x;
     let yaw = u.hair.y;
     let nod = u.extra.z;
-    let breath = u.motion1.z;
+    let breath = u.motion1.z * (1.0 - u.extra.w);
 
     // Deep, slow breathing & heavy shoulder sigh, strictly guarded above both shoes.
     let chest = band(y - 1100.0, 140.0, 380.0) * band(x, 320.0, 440.0);
@@ -240,6 +343,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     p -= face * vec2<f32>(yaw * 14.0, nod * 7.5);
 
     var c = art(p);
+    if u.extra.y < 0.0 {
+        c = vec4<f32>(lit_print(p, c.rgb, -u.extra.y), c.a);
+    }
     if face > 0.0 {
         c = vec4<f32>(lips(p, eye(p, c.rgb, p.x > neck.x, droop)), c.a);
     }

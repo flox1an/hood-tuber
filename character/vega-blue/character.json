@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "name": "Vega Blue",
+  "description": "A moonlit assistant. Her pearl orbits while listening, a constellation forms while thinking, and the moon glows as she sleeps.",
+  "icon": "avatar.png",
+  "keyboard": false,
+  "ambient": true,
+  "neck": [628, 778],
+  "face": {
+    "eyes": {"left": [546, 530], "right": [711, 529], "width": 43},
+    "mouth": {"at": [632, 677], "width": 72, "curve": 17},
+    "skin": "#995d4c"
+  },
+  "actions": [
+    {"label": "Wink", "action": "Wink"},
+    {"label": "Nod yes", "action": "NodYes"},
+    {"label": "Look at camera", "action": "LookAtCamera"},
+    {"label": "Listening", "signal": "listening", "toggle": true, "duration": 0.45},
+    {"label": "Thinking", "signal": "thinking", "toggle": true, "duration": 0.52},
+    {"label": "Sleeping", "signal": "sleeping", "toggle": true, "duration": 1.05}
+  ],
+  "controls": [
+    {"id": "motion", "label": "Head motion", "min": 0, "max": 1.4, "default": 1},
+    {"id": "speech", "label": "Mouth opening", "min": 0.3, "max": 1.25, "default": 1},
+    {"id": "orbit", "label": "Orbit speed", "min": 0.5, "max": 1.8, "default": 1},
+    {"id": "glow", "label": "Starlight", "min": 0, "max": 1.5, "default": 1}
+  ],
+  "layers": [
+    {"id": "portrait", "image": "avatar.png", "shader": "avatar.wgsl", "signals": ["time", "phase", "ctl.glow", "brow"]}
+  ],
+  "nodes": [
+    {"id":"awake","input":"1 sleeping -","hz":0,"paused":"1"},
+    {"id":"think","input":"thinking awake *","hz":0},
+    {"id":"listen","input":"listening awake think - *","hz":0},
+    {"id":"free","input":"awake think - listen - 0 max","hz":0,"paused":"1"},
+    {"id":"elapsed","input":"time previous - 0 max 0.01 min","hz":0},
+    {"id":"previous","input":"time","hz":0},
+    {"id":"releasing","input":"listen priorListen - 0 priorListen listen - 1 releasing ? ?","hz":0},
+    {"id":"priorListen","input":"listen","hz":0},
+    {"id":"coast","input":"phase 0.0001 - 1 phase - 5 * 0.44 min 0 ?","hz":0},
+    {"id":"advance","input":"listen ctl.orbit * 0.25 * 1 listen - coast * releasing * + elapsed * phase +","hz":0},
+    {"id":"phase","input":"advance 0.9999 - advance 1 - 0 max advance ?","hz":0},
+    {"id":"sway","input":"time 0.97 * sin 0.13 * time 0.48 * sin 0.09 * + free *","hz":0},
+    {"id":"roll","input":"head free * sway + listen 0.27 * + think 0.68 * - sleeping 1.1 * + ctl.motion *","hz":2.1,"damping":0.86,"paused":"head ctl.motion *"},
+    {"id":"turn","input":"yaw free * think 0.55 * + ctl.motion *","hz":2.6,"damping":0.94,"paused":"yaw ctl.motion *"},
+    {"id":"pitch","input":"nod free listen 0.5 * + * think 0.56 * - sleeping 1.23 * + ctl.motion *","hz":3.7,"damping":0.85,"paused":"nod ctl.motion *"},
+    {"id":"rise","input":"breath awake * time 1.28 * sin sleeping * +","hz":2,"damping":1,"paused":"breath"},
+    {"id":"swing","input":"roll 15.6 * turn 7 * +","kind":"pendulum","hz":1.85,"damping":0.32,"length":110}
+  ],
+  "outputs": ["roll", "turn", "pitch", "rise", "wink", "form", "ctl.speech awake *", "swing", "listen", "think", "sleeping"]
+}

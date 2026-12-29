@@ -36,7 +36,9 @@ pub fn read_password() -> Result<String> {
     if !out.status.success() {
         bail!("OBS password not found in Secret Service");
     }
-    Ok(String::from_utf8(out.stdout)?.trim_end_matches(&['\r', '\n'][..]).to_owned())
+    Ok(String::from_utf8(out.stdout)?
+        .trim_end_matches(&['\r', '\n'][..])
+        .to_owned())
 }
 
 pub fn save_password(key: &str) -> Result<()> {

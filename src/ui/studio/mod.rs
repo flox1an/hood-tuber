@@ -110,11 +110,13 @@ impl Studio {
                 }
             });
 
-        egui::CentralPanel::default().frame(theme::canvas()).show(ctx, |ui| {
-            if let Some(v) = self.view.as_mut() {
-                v.draw_viewport(ui, cx.preview);
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(theme::canvas())
+            .show(ctx, |ui| {
+                if let Some(v) = self.view.as_mut() {
+                    v.draw_viewport(ui, cx.preview);
+                }
+            });
     }
 
     /// Reads the package again when another one is selected or its files change.

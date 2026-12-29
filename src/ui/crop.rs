@@ -49,7 +49,9 @@ impl CropEditor {
             }
         });
         let placement = cx.status.placement.as_ref();
-        let tracked = placement.and_then(|p| p.area).filter(|_| cx.settings.follow);
+        let tracked = placement
+            .and_then(|p| p.area)
+            .filter(|_| cx.settings.follow);
         // The shape of the real background, as far as OBS has reported it.
         let shape = placement
             .filter(|p| p.width > 0. && p.height > 0.)
@@ -64,7 +66,10 @@ impl CropEditor {
             );
         } else {
             light::crop_size(ui, cx);
-            widgets::note(ui, "Click or drag inside the frame to reposition the crop area.");
+            widgets::note(
+                ui,
+                "Click or drag inside the frame to reposition the crop area.",
+            );
         }
     }
 

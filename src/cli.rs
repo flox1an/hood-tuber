@@ -4,13 +4,13 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-#[cfg(windows)]
-use uds_windows::UnixStream;
 use std::{
     fs,
     io::{BufRead, BufReader, ErrorKind, Write},
     time::Duration,
 };
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 pub const COMMANDS: &[&str] = &[
     "guide", "models", "new", "install", "status", "select", "play", "snapshot",
@@ -22,7 +22,10 @@ const GUIDE_FILES: &[(&str, &str)] = &[
     ("grid.py", include_str!("../tools/grid.py")),
     ("sheet.py", include_str!("../tools/sheet.py")),
     ("layerlib.py", include_str!("../tools/layerlib.py")),
-    ("cut_starlight.py", include_str!("../tools/cut_starlight.py")),
+    (
+        "cut_starlight.py",
+        include_str!("../tools/cut_starlight.py"),
+    ),
     ("cut_panda.py", include_str!("../tools/cut_panda.py")),
     ("poses.json", include_str!("../examples/poses.json")),
 ];
@@ -108,8 +111,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         ["install", source] | ["install", source, "--replace"] => {
             let source = fs::canonicalize(source)?;
             let id = library.add(&source, words.len() == 3, |staged| {
-                offline::run(&["validate".into(), staged.to_string_lossy().into_owned()])
-                    .map(drop)
+                offline::run(&["validate".into(), staged.to_string_lossy().into_owned()]).map(drop)
             })?;
             json!({"ok":true,"id":id,"path":root.join(&id),"appNotified":announce()?})
         }

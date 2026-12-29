@@ -71,10 +71,16 @@ fn shipped_dir() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
-    let packaged = [parent.join("../Resources/characters"), parent.join("characters")];
+    let packaged = [
+        parent.join("../Resources/characters"),
+        parent.join("characters"),
+    ];
     // Development builds find the repository's character/ folder.
     let source = exe.ancestors().skip(1).take(5).map(|p| p.join("character"));
-    packaged.into_iter().chain(source).find(|d| !packages(d).is_empty())
+    packaged
+        .into_iter()
+        .chain(source)
+        .find(|d| !packages(d).is_empty())
 }
 
 /// Folder names below `dir` that contain a manifest.
@@ -101,9 +107,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
             }
             match e.file_type() {
                 Ok(t) if t.is_dir() => walk(root, &e.path(), out),
-                Ok(t) if t.is_file() => {
-                    out.push(e.path().strip_prefix(root).unwrap().to_owned())
-                }
+                Ok(t) if t.is_file() => out.push(e.path().strip_prefix(root).unwrap().to_owned()),
                 _ => {}
             }
         }
@@ -154,7 +158,9 @@ impl Library {
     /// Copies shipped characters into the library. The ledger remembers what was copied, so
     /// that deleted characters stay deleted, untouched ones receive updates and edited ones are kept.
     pub fn seed(&self) -> Result<()> {
-        let Some(shipped) = &self.shipped else { return Ok(()) };
+        let Some(shipped) = &self.shipped else {
+            return Ok(());
+        };
         let root = self.data.models();
         fs::create_dir_all(&root)?;
         let mut ledger: serde_json::Map<String, Value> = fs::read(self.data.ledger())
@@ -251,7 +257,10 @@ impl Library {
             .and_then(|n| n.to_str())
             .and_then(safe_id)
             .ok_or_else(|| anyhow!("Invalid folder name"))?;
-        ensure!(source.join("character.json").is_file(), "No character.json in {name}");
+        ensure!(
+            source.join("character.json").is_file(),
+            "No character.json in {name}"
+        );
         let id = match self.existing(name) {
             Some(id) => {
                 ensure!(replace, "{id} already exists; use --replace");
@@ -367,7 +376,8 @@ fn png_stem(name: &str) -> Option<&str> {
         && !name.contains(['/', '\\'])
         && !name.contains("..")
         && name.get(split..)?.eq_ignore_ascii_case(".png");
-    ok.then(|| name[..split].trim()).filter(|stem| !stem.is_empty())
+    ok.then(|| name[..split].trim())
+        .filter(|stem| !stem.is_empty())
 }
 
 /// Adds the files a folder holding only an avatar.png still needs.
@@ -444,8 +454,14 @@ mod tests {
         fs::write(source.join("a/avatar.png"), [2]).unwrap();
         fs::write(source.join("b/avatar.png"), [2]).unwrap();
         library.seed().unwrap();
-        assert_eq!(fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(), [1]);
-        assert_eq!(fs::read(library.folder("b").unwrap().join("avatar.png")).unwrap(), [2]);
+        assert_eq!(
+            fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(),
+            [1]
+        );
+        assert_eq!(
+            fs::read(library.folder("b").unwrap().join("avatar.png")).unwrap(),
+            [2]
+        );
         fs::remove_dir_all(library.folder("b").unwrap()).unwrap();
         library.seed().unwrap();
         assert!(!library.folder("b").unwrap().exists());
@@ -453,10 +469,16 @@ mod tests {
         assert!(library.differs_from_shipped("a"));
         library.reset("a").unwrap();
         assert!(!library.differs_from_shipped("a"));
-        assert_eq!(fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(), [2]);
+        assert_eq!(
+            fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(),
+            [2]
+        );
         fs::write(source.join("a/avatar.png"), [3]).unwrap();
         library.seed().unwrap();
-        assert_eq!(fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(), [3]);
+        assert_eq!(
+            fs::read(library.folder("a").unwrap().join("avatar.png")).unwrap(),
+            [3]
+        );
         assert!(library.reset("Me").is_err());
         // Broken folders are skipped, PNGs can be imported once.
         fs::create_dir_all(library.data().models().join("broken")).unwrap();
@@ -472,8 +494,14 @@ mod tests {
         let built = dir.join("built/Me");
         copy(&library.folder("Me").unwrap(), &built).unwrap();
         assert!(library.add(&built, false, |_| Ok(())).is_err());
-        assert!(library.add(&built, true, |_| anyhow::bail!("broken")).is_err());
-        assert!(library.folder("Me").unwrap().join("character.json").is_file());
+        assert!(library
+            .add(&built, true, |_| anyhow::bail!("broken"))
+            .is_err());
+        assert!(library
+            .folder("Me")
+            .unwrap()
+            .join("character.json")
+            .is_file());
         assert_eq!(library.add(&built, true, |_| Ok(())).unwrap(), "Me");
         assert_eq!(library.scan().unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap()

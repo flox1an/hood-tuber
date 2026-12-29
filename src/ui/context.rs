@@ -76,7 +76,9 @@ impl<'a> Context<'a> {
 
     /// Whether the character on screen reads this signal.
     pub fn uses(&self, signal: &str) -> bool {
-        self.active.as_ref().is_some_and(|a| a.manifest.uses(signal))
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.manifest.uses(signal))
     }
     /// Name of the selected character for people.
     pub fn model_name(&self) -> &str {

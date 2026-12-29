@@ -110,15 +110,8 @@ pub fn startup_enabled() -> bool {
         {
             return false;
         }
-        let exists = RegQueryValueExW(
-            hkey,
-            PCWSTR(name_w.as_ptr()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .is_ok();
+        let exists =
+            RegQueryValueExW(hkey, PCWSTR(name_w.as_ptr()), None, None, None, None).is_ok();
         let _ = RegCloseKey(hkey);
         exists
     }

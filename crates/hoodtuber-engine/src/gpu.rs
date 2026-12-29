@@ -1,6 +1,6 @@
 //! The graphics device, shared by the window, the renderer and the command line.
 use anyhow::{Context, Result};
-use eframe::wgpu;
+use wgpu;
 
 #[derive(Clone)]
 pub struct Gpu {
@@ -47,7 +47,12 @@ impl Gpu {
     }
 
     /// Uploads a picture with one or four channels.
-    pub fn texture(&self, [width, height]: [u32; 2], channels: u32, data: &[u8]) -> wgpu::TextureView {
+    pub fn texture(
+        &self,
+        [width, height]: [u32; 2],
+        channels: u32,
+        data: &[u8],
+    ) -> wgpu::TextureView {
         let size = wgpu::Extent3d {
             width,
             height,

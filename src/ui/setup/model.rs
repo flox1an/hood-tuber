@@ -13,9 +13,17 @@ use crate::{
 use eframe::egui::{self, RichText};
 
 pub fn draw(ui: &mut egui::Ui, cx: &Context) {
-    widgets::pane_header(ui, "Model", Some("Active character, model controls, and motion."));
+    widgets::pane_header(
+        ui,
+        "Model",
+        Some("Active character, model controls, and motion."),
+    );
     widgets::section_card(ui, Some("CHARACTER"), |ui| character(ui, cx));
-    if let Some(active) = cx.active.as_ref().filter(|a| !a.manifest.controls.is_empty()) {
+    if let Some(active) = cx
+        .active
+        .as_ref()
+        .filter(|a| !a.manifest.controls.is_empty())
+    {
         widgets::section_card(ui, Some("MODEL SETTINGS"), |ui| controls(ui, cx, active));
     }
     widgets::section_card(ui, Some("MANUAL OVERRIDES"), |ui| channels(ui, cx));
@@ -63,11 +71,14 @@ fn character(ui: &mut egui::Ui, cx: &Context) {
         });
     }
     if typing == TypingMode::Keys {
-        widgets::note(ui, if platform::SEES_KEYBOARD {
-            "The avatar types when you do. Only the time of the last key press is read, never the key."
-        } else {
-            "This system does not tell programs about key presses."
-        });
+        widgets::note(
+            ui,
+            if platform::SEES_KEYBOARD {
+                "The avatar types when you do. Only the time of the last key press is read, never the key."
+            } else {
+                "This system does not tell programs about key presses."
+            },
+        );
     }
 }
 
@@ -75,11 +86,16 @@ fn controls(ui: &mut egui::Ui, cx: &Context, active: &ActiveModel) {
     let saved = cx.state.controls.get();
     let saved = saved.get(&active.id);
     for c in &active.manifest.controls {
-        let value = saved.and_then(|s| s.get(&c.id)).copied().unwrap_or(c.default);
+        let value = saved
+            .and_then(|s| s.get(&c.id))
+            .copied()
+            .unwrap_or(c.default);
         let value = value.clamp(c.min, c.max);
         if let Some(value) = widgets::slider(ui, &c.label, value, c.min..=c.max) {
             cx.state.set_controls(|all| {
-                all.entry(active.id.clone()).or_default().insert(c.id.clone(), value);
+                all.entry(active.id.clone())
+                    .or_default()
+                    .insert(c.id.clone(), value);
             });
         }
     }
@@ -111,7 +127,10 @@ fn channels(ui: &mut egui::Ui, cx: &Context) {
         .into_iter()
         .filter(|c| !matches!(c, Channel::Yaw | Channel::Brow) || cx.uses(c.key()))
         .collect();
-    let held = offered.iter().filter(|c| !cx.settings.channels[**c].auto).count();
+    let held = offered
+        .iter()
+        .filter(|c| !cx.settings.channels[**c].auto)
+        .count();
     ui.horizontal(|ui| {
         if held == 0 {
             widgets::badge(ui, BadgeTone::Neutral, "All Auto", false);
@@ -147,7 +166,11 @@ fn channel(ui: &mut egui::Ui, cx: &Context, c: Channel) {
     if widgets::toggle_switch(ui, &format!("{} automatic", label(c)), &mut auto).changed() {
         cx.state.configure(|s| s.channels[c].auto = auto);
     }
-    let color = if auto { theme::ACCENT_TEXT } else { theme::TEXT_MUTED };
+    let color = if auto {
+        theme::ACCENT_TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
     ui.label(RichText::new("Auto").size(11.0).color(color));
     if let Some(value) = widgets::slider(ui, label(c), current.value, c.range()) {
         cx.state.configure(|s| {

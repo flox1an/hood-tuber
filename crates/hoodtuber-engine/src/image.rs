@@ -35,7 +35,11 @@ pub fn decode(png: &[u8]) -> Result<Image> {
         let premultiply = |c: u8| (c as f32 * scale).round() as u8;
         rgba.extend([premultiply(r), premultiply(g), premultiply(b), a]);
     }
-    Ok(Image { width, height, rgba })
+    Ok(Image {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// Distance of every pixel to the nearest transparent one, for the rim light.

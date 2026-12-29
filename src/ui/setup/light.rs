@@ -17,7 +17,10 @@ pub fn draw(ui: &mut egui::Ui, cx: &Context) {
         Some("Sample your OBS background so rim lights match the scene."),
     );
     if cx.active.is_some() && !cx.status.capabilities.ambient {
-        let text = format!("{} does not use scene light. Other characters do.", cx.model_name());
+        let text = format!(
+            "{} does not use scene light. Other characters do.",
+            cx.model_name()
+        );
         widgets::callout(ui, BadgeTone::Neutral, &text);
         ui.add_space(6.0);
     }
@@ -50,7 +53,10 @@ pub fn draw(ui: &mut egui::Ui, cx: &Context) {
         if let Some(v) = widgets::slider(ui, "Color smoothing", s.light_smooth, PERCENT) {
             cx.state.configure(|s| s.light_smooth = v);
         }
-        widgets::note(ui, "More smoothing fades between colors more slowly and flickers less.");
+        widgets::note(
+            ui,
+            "More smoothing fades between colors more slowly and flickers less.",
+        );
     });
     widgets::section_card(ui, Some("POSITION & OUTPUT"), |ui| {
         follow_row(ui, cx);

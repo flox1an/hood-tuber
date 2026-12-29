@@ -1643,6 +1643,7 @@ dependencies = [
  "eframe",
  "foreign-types",
  "futures-util",
+ "hoodtuber-engine",
  "objc",
  "plist",
  "png",
@@ -1657,6 +1658,19 @@ dependencies = [
  "uds_windows",
  "wgpu",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "hoodtuber-engine"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

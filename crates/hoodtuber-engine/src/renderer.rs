@@ -6,10 +6,24 @@ use super::{
     layer::{self, Placement, Transform},
     package::{self, Manifest},
 };
-use crate::{lighting::Lights, output::AvatarOutput};
+/// Six colors (RGB) followed by ambient light strength.
+pub type Lights = [f32; 19];
+
+/// Optional sink that shares the rendered GPU texture with another program (e.g. Syphon/Spout2).
+pub trait AvatarOutput: Send {
+    /// Announces the output. A failure is not final: `publish` tries again.
+    fn start(&mut self, gpu: &Gpu) -> Result<()>;
+    fn publish(&mut self, gpu: &Gpu, texture: &wgpu::Texture) -> Result<()>;
+    /// Whether somebody receives the picture, as far as the platform can tell.
+    fn has_clients(&self) -> bool;
+    /// Identifies this output to OBS, empty if there is no such id.
+    fn id(&self) -> &str {
+        ""
+    }
+}
+
 use anyhow::{ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
 use std::{
     collections::{hash_map::Entry, HashMap},
     fs,
@@ -156,7 +170,11 @@ impl<'a> Assets<'a> {
     fn map(&mut self, name: Option<&str>, pixels: Pixels) -> Result<wgpu::TextureView> {
         Ok(match name {
             Some(name) => self.texture(name, pixels)?.0,
-            None => self.gpu.texture([1, 1], if pixels == Pixels::Rgba { 4 } else { 1 }, &[255; 4]),
+            None => self.gpu.texture(
+                [1, 1],
+                if pixels == Pixels::Rgba { 4 } else { 1 },
+                &[255; 4],
+            ),
         })
     }
     fn pipeline(
@@ -167,7 +185,7 @@ impl<'a> Assets<'a> {
     ) -> Result<wgpu::RenderPipeline> {
         let shader = &l.shader;
         let mut src = if shader.as_str() == "sprite" {
-            include_str!("../shaders/sprite.wgsl").to_owned()
+            include_str!("shaders/sprite.wgsl").to_owned()
         } else {
             fs::read_to_string(package::asset(self.dir, shader)?)?.replace("\r\n", "\n")
         };
@@ -178,7 +196,7 @@ impl<'a> Assets<'a> {
                 "{shader} needs the standard fragment signature"
             );
             src = src.replace(signature, "fn shade_layer(in: VsOut) -> vec4<f32>");
-            src.push_str(include_str!("../shaders/layer.wgsl"));
+            src.push_str(include_str!("shaders/layer.wgsl"));
             src = specialize(&src, l);
         }
         let entry = match self.pipelines.entry(src) {
@@ -303,7 +321,14 @@ impl GpuLayer {
                 .layers
                 .iter()
                 .position(|x| Some(&x.id) == l.parent.as_ref());
-            Some(Placement::new(device, &bindings.placement, [&mask, &clip], l, parent, graph)?)
+            Some(Placement::new(
+                device,
+                &bindings.placement,
+                [&mask, &clip],
+                l,
+                parent,
+                graph,
+            )?)
         } else {
             None
         };
@@ -388,6 +413,7 @@ pub struct AvatarGpuResources {
     pub offscreen_tex: wgpu::Texture,
     offscreen_view: wgpu::TextureView,
     pub preview_view: wgpu::TextureView,
+    clear_color: wgpu::Color,
     bindings: Bindings,
     output: Option<Box<dyn AvatarOutput>>,
     output_error: String,
@@ -406,6 +432,7 @@ impl AvatarGpuResources {
             offscreen_tex,
             offscreen_view,
             preview_view,
+            clear_color: wgpu::Color::TRANSPARENT,
             bindings,
             output,
             output_error: String::new(),
@@ -417,6 +444,15 @@ impl AvatarGpuResources {
     }
     pub fn bindings(&self) -> &Bindings {
         &self.bindings
+    }
+    /// Sets the background clear color used by [`Self::render`].
+    /// Defaults to [`wgpu::Color::TRANSPARENT`] for premultiplied-alpha compositing.
+    pub fn set_clear_color(&mut self, color: wgpu::Color) {
+        self.clear_color = color;
+    }
+    /// Returns the background clear color used by [`Self::render`].
+    pub fn clear_color(&self) -> wgpu::Color {
+        self.clear_color
     }
     fn note_output(&mut self, result: Result<()>) {
         match result {
@@ -442,7 +478,10 @@ impl AvatarGpuResources {
         self.output.as_ref().is_some_and(|o| o.has_clients())
     }
 
-    fn target(device: &wgpu::Device, size: u32) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+    fn target(
+        device: &wgpu::Device,
+        size: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
         let offscreen_format = wgpu::TextureFormat::Bgra8Unorm;
         let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("avatar_syphon_target"),
@@ -475,15 +514,21 @@ impl AvatarGpuResources {
         let device = &self.gpu.device;
         ensure!((1..=3).contains(&scale), "outputScale must be 1, 2 or 3");
         let size = OUTPUT_SIZE * scale;
-        ensure!(size <= device.limits().max_texture_dimension_2d, "Output exceeds GPU limits");
+        ensure!(
+            size <= device.limits().max_texture_dimension_2d,
+            "Output exceeds GPU limits"
+        );
         if self.offscreen_tex.width() != size {
-            (self.offscreen_tex, self.offscreen_view, self.preview_view) = Self::target(device, size);
+            (self.offscreen_tex, self.offscreen_view, self.preview_view) =
+                Self::target(device, size);
         }
         Ok(())
     }
 
-    /// Renders the avatar ONCE via zero-allocation push constants and publishes to Syphon.
-    pub fn render_and_publish(&mut self, uniforms: &AvatarUniforms) {
+    /// Renders the avatar into the offscreen premultiplied-alpha `Bgra8Unorm` texture
+    /// (cleared to [`Self::clear_color`], defaulting to [`wgpu::Color::TRANSPARENT`])
+    /// without publishing to an output sink.
+    pub fn render(&mut self, uniforms: &AvatarUniforms) {
         let Gpu { device, queue } = &self.gpu;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("avatar_syphon_encoder"),
@@ -506,7 +551,7 @@ impl AvatarGpuResources {
                     view: &self.offscreen_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(self.clear_color),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -527,22 +572,72 @@ impl AvatarGpuResources {
                     bytemuck::bytes_of(uniforms),
                 );
                 let size = self.offscreen_tex.width() as f32;
-                let [x, y, right, bottom] = layer.bounds.unwrap_or([0., 0., 1., 1.])
+                let [x, y, right, bottom] = layer
+                    .bounds
+                    .unwrap_or([0., 0., 1., 1.])
                     .map(|v| (v * size).round() as u32);
                 rpass.set_scissor_rect(x, y, right - x, bottom - y);
                 rpass.draw(0..3, 0..1);
             }
         }
         queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Renders the avatar once via push constants and publishes to the configured output sink.
+    pub fn render_and_publish(&mut self, uniforms: &AvatarUniforms) {
+        self.render(uniforms);
         // A failed start looks for system libraries; not on every frame.
-        let waiting = self.output_failed.is_some_and(|at| at.elapsed() < OUTPUT_RETRY);
+        let waiting = self
+            .output_failed
+            .is_some_and(|at| at.elapsed() < OUTPUT_RETRY);
         if let Some(output) = self.output.as_mut().filter(|_| !waiting) {
             let published = output.publish(&self.gpu, &self.offscreen_tex);
             self.note_output(published);
         }
     }
 
-    #[cfg(test)]
+    /// Reads the last rendered offscreen texture back to CPU memory as premultiplied RGBA bytes.
+    pub fn read_pixels(&self) -> Result<Vec<u8>> {
+        let Gpu { device, queue } = &self.gpu;
+        let size = self.offscreen_tex.width();
+        let stride = (size * 4).next_multiple_of(256);
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avatar_readback"),
+            size: u64::from(stride * size),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.offscreen_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            self.offscreen_tex.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::Maintain::Wait);
+        rx.recv()??;
+        let data = buf.slice(..).get_mapped_range();
+        let mut rgba = Vec::with_capacity(size as usize * size as usize * 4);
+        for row in data.chunks_exact(stride as usize) {
+            for c in row[..size as usize * 4].chunks_exact(4) {
+                rgba.extend([c[2], c[1], c[0], c[3]]);
+            }
+        }
+        Ok(rgba)
+    }
+
+    /// Replaces the active character scene while keeping the GPU device and target texture alive.
     pub fn reload_model(&mut self, dir: &Path) -> Result<()> {
         self.scene = Scene::load(&self.gpu, dir, &self.bindings)?;
         Ok(())

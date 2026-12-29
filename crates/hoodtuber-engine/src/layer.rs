@@ -1,6 +1,6 @@
 use super::{graph::Graph, package::Layer};
 use anyhow::Result;
-use eframe::wgpu::*;
+use wgpu::*;
 
 // A complex multiplier (uniform scale + rotation) and a translation.
 #[derive(Clone, Copy, Debug)]

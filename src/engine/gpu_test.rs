@@ -1,5 +1,9 @@
 use super::{animation::Pose, gpu::Gpu, renderer::*};
-use crate::{data::DataDir, library::Library, settings::{Settings, TypingMode}};
+use crate::{
+    data::DataDir,
+    library::Library,
+    settings::{Settings, TypingMode},
+};
 use eframe::wgpu::*;
 
 /// Moves only the rig, with uniforms that may show another pose.
@@ -22,23 +26,24 @@ fn switch_models() {
     let mut neutral = Vec::new();
     let mut original = Vec::new();
     let mut anim = super::animation::AnimationEngine::default();
-    let settings = Settings { typing: TypingMode::Demo, ..Default::default() };
+    let settings = Settings {
+        typing: TypingMode::Demo,
+        ..Default::default()
+    };
     let mut movie = std::env::var_os("POSE_RAW").map(|path| std::fs::File::create(path).unwrap());
     let frames = if movie.is_some() { 240 } else { 0 };
     let mut resting = Vec::new();
     let panda_movie = std::env::var_os("PANDA_PREVIEW").is_some();
-    let mut cfg = super::animation::AnimSettings::from(&settings);
+    let mut cfg = settings.anim_settings();
     cfg.accepts_typing = !panda_movie;
     for frame in 0..11 + frames {
         let i = frame.min(11);
         let is_panda = (5..10).contains(&i) || (i == 11 && panda_movie);
         if i == 5 || (frame == 11 && panda_movie) {
-            gpu.reload_model(&dir("panda"))
-                .unwrap();
+            gpu.reload_model(&dir("panda")).unwrap();
         }
         if i == 1 || (frame == 11 && !panda_movie) {
-            gpu.reload_model(&dir("starlight"))
-                .unwrap();
+            gpu.reload_model(&dir("starlight")).unwrap();
         }
         if i == 10 {
             gpu.reload_model(&dir("hoodie")).unwrap();
@@ -190,7 +195,10 @@ fn switch_models() {
     let test = dir("Overlay");
     std::fs::create_dir_all(&test).unwrap();
     let write = |name: &str, data: &[u8]| std::fs::write(test.join(name), data).unwrap();
-    write("avatar.png", &std::fs::read(shipped.join("hoodie/avatar.png")).unwrap());
+    write(
+        "avatar.png",
+        &std::fs::read(shipped.join("hoodie/avatar.png")).unwrap(),
+    );
     write(
         "avatar.wgsl",
         include_bytes!("../../character/hoodie/avatar.wgsl"),
@@ -214,7 +222,14 @@ fn switch_models() {
     let show = |gpu: &mut AvatarGpuResources| {
         let p = Pose::default();
         let mut u = AvatarUniforms::from_state(p, &gpu.scene.rig, &[0.; 19]);
-        apply(&mut gpu.scene, &mut u, Pose { head: 1., ..p }, 0.03, true, true);
+        apply(
+            &mut gpu.scene,
+            &mut u,
+            Pose { head: 1., ..p },
+            0.03,
+            true,
+            true,
+        );
         gpu.render_and_publish(&u);
         super::offline::read_pixels(gpu).unwrap()
     };
@@ -246,12 +261,17 @@ fn switch_models() {
             assert_eq!(pixels.len(), (size * size * 4) as usize);
             let count = pixels.chunks_exact(4).filter(|p| p[3] > 127).count();
             let expected = *baseline.get_or_insert(count) * (scale * scale) as usize;
-            assert!(count.abs_diff(expected) < expected / 100, "{model} at {scale}x");
+            assert!(
+                count.abs_diff(expected) < expected / 100,
+                "{model} at {scale}x"
+            );
             if scale == 2 {
                 let path = folder.join("double.png");
                 super::offline::write_png(&path, &mut pixels, size).unwrap();
-                let reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
-                    .read_info().unwrap();
+                let reader =
+                    png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                        .read_info()
+                        .unwrap();
                 assert_eq!(reader.info().size(), (size, size));
             }
         }

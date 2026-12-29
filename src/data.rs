@@ -75,7 +75,11 @@ pub fn write_atomic(file: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.create(true).truncate(true).write(true).open(&temp)?;
+    let mut out = options
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&temp)?;
     out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);

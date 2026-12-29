@@ -49,7 +49,9 @@ impl PackageWatch {
 }
 
 fn assets(dir: &Path) -> Vec<PathBuf> {
-    let Ok(m) = package::read(dir) else { return vec![] };
+    let Ok(m) = package::read(dir) else {
+        return vec![];
+    };
     let mut names: Vec<String> = m
         .layers
         .into_iter()

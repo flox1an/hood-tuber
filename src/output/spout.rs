@@ -9,16 +9,14 @@ use std::ffi::CString;
 use windows::{
     core::{IUnknown, Interface, PCSTR},
     Win32::{
-        Foundation::{
-            CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
-        },
+        Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0},
         Graphics::{
             Direct3D::D3D_FEATURE_LEVEL_11_0,
             Direct3D11::{
                 ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
                 D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED,
-                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT,
             },
             Direct3D11on12::{D3D11On12CreateDevice, ID3D11On12Device, D3D11_RESOURCE_FLAGS},
             Direct3D12::{ID3D12Device, ID3D12Resource, D3D12_RESOURCE_STATE_COMMON},

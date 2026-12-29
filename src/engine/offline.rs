@@ -1,46 +1,10 @@
 //! Rendering without a window: `hoodtuber validate`, `render` and `bench`.
 pub(crate) fn read_pixels(gpu: &AvatarGpuResources) -> anyhow::Result<Vec<u8>> {
-    let Gpu { device, queue } = &gpu.gpu;
-    let size = gpu.offscreen_tex.width();
-    let stride = (size * 4).next_multiple_of(256);
-    let buf = device.create_buffer(&BufferDescriptor {
-        label: None,
-        size: u64::from(stride * size),
-        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        gpu.offscreen_tex.as_image_copy(),
-        TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        gpu.offscreen_tex.size(),
-    );
-    queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    buf.slice(..).map_async(MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device.poll(Maintain::Wait);
-    rx.recv()??;
-    let data = buf.slice(..).get_mapped_range();
-    let mut rgba = Vec::new();
-    for row in data.chunks_exact(stride as usize) {
-        for c in row[..size as usize * 4].chunks_exact(4) {
-            rgba.extend([c[2], c[1], c[0], c[3]])
-        }
-    }
-    Ok(rgba)
+    gpu.read_pixels()
 }
 
 use super::{
-    animation::{AnimSettings, AnimationEngine, Expression, Pose},
+    animation::{AnimationEngine, Expression, Pose},
     gpu::Gpu,
     renderer::{AvatarGpuResources, Step},
 };
@@ -88,7 +52,10 @@ struct JobStep {
 }
 
 pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value> {
-    ensure!(rgba.len() == size as usize * size as usize * 4, "Invalid frame size");
+    ensure!(
+        rgba.len() == size as usize * size as usize * 4,
+        "Invalid frame size"
+    );
     let mut visible = 0;
     let mut bounds = [size, size, 0, 0];
     for (i, c) in rgba.chunks_exact_mut(4).enumerate() {
@@ -109,11 +76,8 @@ pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value
             *value = (((*value as u32) * 255 + a / 2) / a).min(255) as u8;
         }
     }
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(fs::File::create(path)?),
-        size,
-        size,
-    );
+    let mut encoder =
+        png::Encoder::new(std::io::BufWriter::new(fs::File::create(path)?), size, size);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header()?;
     writer.write_image_data(rgba)?;
@@ -125,14 +89,22 @@ pub(crate) fn write_png(path: &Path, rgba: &mut [u8], size: u32) -> Result<Value
 /// scene, excluding UI, OBS, Syphon and readback. Median of five batches.
 fn benchmark(gpu: &mut AvatarGpuResources) -> f64 {
     let mut animation = AnimationEngine::default();
-    let cfg = AnimSettings::from(&Settings::default());
+    let cfg = Settings::default().anim_settings();
     let lights = [0.6; 19];
     let mut times = [0.; 5];
     for (batch, time) in std::iter::once(&mut 0.).chain(&mut times).enumerate() {
         let start = std::time::Instant::now();
         for _ in 0..240 {
             let p = animation.step(1. / 60., &cfg, false, 0.);
-            let u = gpu.scene.advance(p, &lights, Step { dt: 1. / 60., running: true, auto_arms: true });
+            let u = gpu.scene.advance(
+                p,
+                &lights,
+                Step {
+                    dt: 1. / 60.,
+                    running: true,
+                    auto_arms: true,
+                },
+            );
             gpu.render_and_publish(&u);
         }
         gpu.gpu.device.poll(Maintain::Wait);
@@ -211,7 +183,7 @@ pub fn run(args: &[String]) -> Result<Value> {
     let out = Path::new(&args[3]);
     fs::create_dir_all(out)?;
     let mut animation = AnimationEngine::default();
-    let mut cfg = AnimSettings::from(&Settings::default());
+    let mut cfg = Settings::default().anim_settings();
     cfg.accepts_typing = m.keyboard;
     cfg.typing = TypingMode::Keys;
     cfg.mic_active = true;
@@ -252,13 +224,25 @@ pub fn run(args: &[String]) -> Result<Value> {
             let p = step
                 .pose
                 .unwrap_or_else(|| animation.step(dt, &cfg, step.typing, step.voice));
-            let u = gpu.scene.advance(p, &step.lights, Step { dt, running: true, auto_arms: true });
+            let u = gpu.scene.advance(
+                p,
+                &step.lights,
+                Step {
+                    dt,
+                    running: true,
+                    auto_arms: true,
+                },
+            );
             if tick != step.frames && (step.every == 0 || tick % step.every != 0) {
                 continue;
             }
             gpu.render_and_publish(&u);
             let mut pixels = read_pixels(&gpu)?;
-            let mut item = write_png(&out.join(format!("frame-{frame:06}.png")), &mut pixels, size)?;
+            let mut item = write_png(
+                &out.join(format!("frame-{frame:06}.png")),
+                &mut pixels,
+                size,
+            )?;
             item["frame"] = frame.into();
             item["pose"] = json!(p);
             for n in &m.nodes {

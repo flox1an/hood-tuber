@@ -111,8 +111,7 @@ impl SyphonOutput {
             let ns_name: *mut Object =
                 msg_send![class!(NSString), stringWithUTF8String: cname.as_ptr()];
             let alloc: *mut Object = msg_send![cls, alloc];
-            let server: *mut Object =
-                msg_send![alloc, initWithName: ns_name device: mtl_dev options: std::ptr::null_mut::<Object>()];
+            let server: *mut Object = msg_send![alloc, initWithName: ns_name device: mtl_dev options: std::ptr::null_mut::<Object>()];
             if server.is_null() {
                 return Err(anyhow!("SyphonMetalServer init returned nil"));
             }

@@ -103,7 +103,8 @@ impl Store {
         let mut result = Ok(());
         for (file, snapshot) in pending {
             let written = snapshot().and_then(|bytes| write_atomic(&file, &bytes));
-            result = result.and(written.map_err(|e| e.context(format!("Cannot save {}", file.display()))));
+            result = result
+                .and(written.map_err(|e| e.context(format!("Cannot save {}", file.display()))));
         }
         result
     }
@@ -151,7 +152,6 @@ pub struct Status {
     pub voice: String,
     pub autostart: bool,
 }
-
 
 /// Latest values from the services, read once per frame by the renderer.
 pub struct Signals {
@@ -263,7 +263,9 @@ impl AppState {
             while rx.recv().is_ok() {
                 thread::sleep(SAVE_DELAY);
                 while rx.try_recv().is_ok() {}
-                let Some(state) = writer.upgrade() else { return };
+                let Some(state) = writer.upgrade() else {
+                    return;
+                };
                 if let Err(error) = state.store.flush() {
                     state.fail(&error);
                 }
@@ -346,7 +348,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hoodtuber-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        AppState::new(Library::new(DataDir::new(dir), None), Settings::default(), Status::default())
+        AppState::new(
+            Library::new(DataDir::new(dir), None),
+            Settings::default(),
+            Status::default(),
+        )
     }
 
     #[test]
@@ -359,7 +365,9 @@ mod tests {
         s.flush();
         assert_eq!(Settings::load(&s.data).unwrap().gate, -30);
         s.set_controls(|c| {
-            c.entry("mina".into()).or_default().insert("hair".into(), 0.3);
+            c.entry("mina".into())
+                .or_default()
+                .insert("hair".into(), 0.3);
         });
         // Without a flush the background thread writes it.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

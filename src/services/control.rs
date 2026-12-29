@@ -6,14 +6,14 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 #[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-#[cfg(windows)]
-use uds_windows::UnixListener;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use uds_windows::UnixListener;
 
 struct Server {
     state: Shared,
@@ -66,11 +66,7 @@ pub fn spawn(state: Shared, renderer: Renderer, refresh: impl Fn() + Send + 'sta
 impl Server {
     fn handle(&self, request: &Value) -> Result<Value> {
         self.renderer.keep_awake();
-        let text = |k: &str| {
-            request[k]
-                .as_str()
-                .with_context(|| format!("Missing {k}"))
-        };
+        let text = |k: &str| request[k].as_str().with_context(|| format!("Missing {k}"));
         match text("cmd")? {
             "status" => Ok(self.status()),
             "rescan" => {

@@ -77,11 +77,7 @@ impl View {
                     &format!("Layers ({})", self.m.layers.len()),
                     true,
                     |ui| {
-                        let roots = self
-                            .children_map
-                            .get(&None)
-                            .cloned()
-                            .unwrap_or_default();
+                        let roots = self.children_map.get(&None).cloned().unwrap_or_default();
                         for root_idx in roots {
                             self.draw_layer_node(ui, root_idx, 0, filtering);
                         }
@@ -118,47 +114,80 @@ impl View {
 
                 let m = &self.m;
                 let picked = &mut picked;
-                let nodes = m.nodes.iter().enumerate().filter(|(_, n)| self.matches_filter(&n.id) || self.matches_filter(&n.input));
-                item_group(ui, "nodes", "Springs & Physics", &self.selection, picked, nodes.map(|(i, n)| Item {
-                    selection: Selection::Node(i),
-                    icon: NodeIcon::Dot,
-                    color: match n.kind {
-                        NodeKind::Spring => theme::ACCENT_TEXT,
-                        NodeKind::Trail => theme::AMBER_TEXT,
-                        NodeKind::Pendulum => theme::SUCCESS,
-                    },
-                    label: n.id.clone(),
-                    meta: format!("{} Hz", n.hz),
-                }));
+                let nodes =
+                    m.nodes.iter().enumerate().filter(|(_, n)| {
+                        self.matches_filter(&n.id) || self.matches_filter(&n.input)
+                    });
+                item_group(
+                    ui,
+                    "nodes",
+                    "Springs & Physics",
+                    &self.selection,
+                    picked,
+                    nodes.map(|(i, n)| Item {
+                        selection: Selection::Node(i),
+                        icon: NodeIcon::Dot,
+                        color: match n.kind {
+                            NodeKind::Spring => theme::ACCENT_TEXT,
+                            NodeKind::Trail => theme::AMBER_TEXT,
+                            NodeKind::Pendulum => theme::SUCCESS,
+                        },
+                        label: n.id.clone(),
+                        meta: format!("{} Hz", n.hz),
+                    }),
+                );
                 let actions = m.actions.iter().enumerate().filter(|(_, a)| {
                     self.matches_filter(&a.label)
                         || a.signal.as_deref().is_some_and(|s| self.matches_filter(s))
                 });
-                item_group(ui, "actions", "Actions", &self.selection, picked, actions.map(|(i, a)| Item {
-                    selection: Selection::Action(i),
-                    icon: if a.toggle { NodeIcon::Toggle } else { NodeIcon::Play },
-                    color: theme::TEXT_SECONDARY,
-                    label: a.label.clone(),
-                    meta: match (a.toggle, &a.signal) {
-                        (true, _) => "switch",
-                        (_, Some(_)) => "shot",
-                        _ => "built-in",
-                    }
-                    .to_owned(),
-                }));
-                let controls = m.controls.iter().enumerate().filter(|(_, c)| self.matches_filter(&c.id) || self.matches_filter(&c.label));
-                item_group(ui, "controls", "Controls", &self.selection, picked, controls.map(|(i, c)| Item {
-                    selection: Selection::Control(i),
-                    icon: NodeIcon::Slider,
-                    color: theme::TEXT_SECONDARY,
-                    label: c.label.clone(),
-                    meta: format!("ctl.{}", c.id),
-                }));
+                item_group(
+                    ui,
+                    "actions",
+                    "Actions",
+                    &self.selection,
+                    picked,
+                    actions.map(|(i, a)| Item {
+                        selection: Selection::Action(i),
+                        icon: if a.toggle {
+                            NodeIcon::Toggle
+                        } else {
+                            NodeIcon::Play
+                        },
+                        color: theme::TEXT_SECONDARY,
+                        label: a.label.clone(),
+                        meta: match (a.toggle, &a.signal) {
+                            (true, _) => "switch",
+                            (_, Some(_)) => "shot",
+                            _ => "built-in",
+                        }
+                        .to_owned(),
+                    }),
+                );
+                let controls =
+                    m.controls.iter().enumerate().filter(|(_, c)| {
+                        self.matches_filter(&c.id) || self.matches_filter(&c.label)
+                    });
+                item_group(
+                    ui,
+                    "controls",
+                    "Controls",
+                    &self.selection,
+                    picked,
+                    controls.map(|(i, c)| Item {
+                        selection: Selection::Control(i),
+                        icon: NodeIcon::Slider,
+                        color: theme::TEXT_SECONDARY,
+                        label: c.label.clone(),
+                        meta: format!("ctl.{}", c.id),
+                    }),
+                );
                 let outputs = m
                     .outputs
                     .iter()
                     .enumerate()
-                    .filter(|(i, o)| self.matches_filter(&format!("output {}", i + 1)) || self.matches_filter(o))
+                    .filter(|(i, o)| {
+                        self.matches_filter(&format!("output {}", i + 1)) || self.matches_filter(o)
+                    })
                     .map(|(i, _)| Item {
                         selection: Selection::Output(i),
                         icon: NodeIcon::Play,
@@ -166,14 +195,26 @@ impl View {
                         label: format!("Output #{}", i + 1),
                         meta: String::new(),
                     });
-                let pulses = m.pulses.iter().enumerate().filter(|(_, p)| self.matches_filter(&p.id)).map(|(i, p)| Item {
-                    selection: Selection::Pulse(i),
-                    icon: NodeIcon::Wave,
-                    color: theme::AMBER_TEXT,
-                    label: p.id.clone(),
-                    meta: format!("{}s", p.interval),
-                });
-                item_group(ui, "outputs", "Outputs & Pulses", &self.selection, picked, outputs.chain(pulses));
+                let pulses = m
+                    .pulses
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| self.matches_filter(&p.id))
+                    .map(|(i, p)| Item {
+                        selection: Selection::Pulse(i),
+                        icon: NodeIcon::Wave,
+                        color: theme::AMBER_TEXT,
+                        label: p.id.clone(),
+                        meta: format!("{}s", p.interval),
+                    });
+                item_group(
+                    ui,
+                    "outputs",
+                    "Outputs & Pulses",
+                    &self.selection,
+                    picked,
+                    outputs.chain(pulses),
+                );
             });
         if let Some(selection) = picked {
             self.selection = selection;

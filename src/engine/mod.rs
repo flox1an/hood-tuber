@@ -1,11 +1,6 @@
-pub mod animation;
-pub mod gpu;
+//! Re-exports the reusable `hoodtuber-engine` crate plus app-only offline CLI and GPU tests.
+pub use hoodtuber_engine::{animation, gpu, image, package, renderer};
+
 #[cfg(test)]
 mod gpu_test;
-pub mod graph;
-pub mod image;
-mod layer;
-pub mod package;
-pub mod renderer;
-mod spring;
 pub mod offline;

@@ -7,12 +7,7 @@ mod watch;
 pub use watch::PackageWatch;
 
 use crate::{
-    engine::{
-        animation::Expression,
-        gpu::Gpu,
-        package::Manifest,
-        renderer::AvatarGpuResources,
-    },
+    engine::{animation::Expression, gpu::Gpu, package::Manifest, renderer::AvatarGpuResources},
     output,
     services::voice::Voice,
     state::Shared,
@@ -87,7 +82,11 @@ pub struct Renderer {
 impl Renderer {
     /// Loads the wanted character, or any other one if that is broken, and starts
     /// rendering. Also returns the texture for the preview.
-    pub fn spawn(state: &Shared, voice: Arc<Voice>, gpu: Option<Gpu>) -> (Self, Option<wgpu::TextureView>) {
+    pub fn spawn(
+        state: &Shared,
+        voice: Arc<Voice>,
+        gpu: Option<Gpu>,
+    ) -> (Self, Option<wgpu::TextureView>) {
         let (commands, rx_commands) = mpsc::channel();
         let (reload, rx_reload) = mpsc::channel();
         let exchange = Arc::new(Exchange {
@@ -103,12 +102,23 @@ impl Renderer {
             fps_x10: AtomicU32::new(600),
             stop: AtomicBool::new(false),
         });
-        let preview = gpu.and_then(|gpu| first_scene(state, gpu)).map(|(gpu, id)| {
-            let view = gpu.preview_view.clone();
-            let scenes = loader::spawn(state.clone(), exchange.clone(), &gpu, id.clone(), rx_reload);
-            live::spawn(state.clone(), voice, exchange.clone(), gpu, id, rx_commands, scenes);
-            view
-        });
+        let preview = gpu
+            .and_then(|gpu| first_scene(state, gpu))
+            .map(|(gpu, id)| {
+                let view = gpu.preview_view.clone();
+                let scenes =
+                    loader::spawn(state.clone(), exchange.clone(), &gpu, id.clone(), rx_reload);
+                live::spawn(
+                    state.clone(),
+                    voice,
+                    exchange.clone(),
+                    gpu,
+                    id,
+                    rx_commands,
+                    scenes,
+                );
+                view
+            });
         let this = Self {
             commands,
             reload,
@@ -182,7 +192,11 @@ impl Renderer {
 fn first_scene(state: &Shared, gpu: Gpu) -> Option<(AvatarGpuResources, String)> {
     let wanted = state.settings.get().model.clone();
     let models = state.status.get();
-    let others = models.models.iter().map(|m| &m.id).filter(|id| **id != wanted);
+    let others = models
+        .models
+        .iter()
+        .map(|m| &m.id)
+        .filter(|id| **id != wanted);
     let mut failure = String::new();
     for id in std::iter::once(&wanted).chain(others) {
         let loaded = state
@@ -200,6 +214,8 @@ fn first_scene(state: &Shared, gpu: Gpu) -> Option<(AvatarGpuResources, String)>
             Err(_) => {}
         }
     }
-    state.status.update(|s| s.render_error = format!("No character could be loaded. {failure}"));
+    state
+        .status
+        .update(|s| s.render_error = format!("No character could be loaded. {failure}"));
     None
 }

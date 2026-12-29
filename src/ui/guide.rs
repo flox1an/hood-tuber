@@ -38,7 +38,11 @@ impl Default for Guide {
 impl Guide {
     pub fn draw(&mut self, ui: &mut egui::Ui, cx: &Context, obs: &mut ObsPane) {
         let position = self.step as usize;
-        let subtitle = format!("Step {} of {} — configure everything step by step.", position + 1, STEPS.len());
+        let subtitle = format!(
+            "Step {} of {} — configure everything step by step.",
+            position + 1,
+            STEPS.len()
+        );
         widgets::pane_header(ui, "Setup Guide", Some(&subtitle));
         self.progress(ui, cx);
         ui.add_space(10.0);
@@ -89,10 +93,16 @@ impl Guide {
             let last = position + 1 == STEPS.len();
             if !last {
                 let skip = widgets::action_button(ui, "Skip guide", ButtonVariant::Secondary);
-                finished |= skip.on_hover_text("You can open it again in Setup → App").clicked();
+                finished |= skip
+                    .on_hover_text("You can open it again in Setup → App")
+                    .clicked();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let next = if last { "Finish & Open Live" } else { "Next →" };
+                let next = if last {
+                    "Finish & Open Live"
+                } else {
+                    "Next →"
+                };
                 if widgets::action_button(ui, next, ButtonVariant::Primary).clicked() {
                     if last {
                         finished = true;
@@ -120,14 +130,21 @@ fn is_done(step: Step, cx: &Context) -> bool {
 }
 
 fn step_button(ui: &mut egui::Ui, label: &str, active: bool, done: bool) -> egui::Response {
-    let label = if done && !active { format!("✓ {label}") } else { label.to_owned() };
+    let label = if done && !active {
+        format!("✓ {label}")
+    } else {
+        label.to_owned()
+    };
     let color = match (active, done) {
         (true, _) => theme::TEXT_PRIMARY,
         (_, true) => theme::SUCCESS,
         _ => theme::TEXT_SECONDARY,
     };
     let (fill, edge) = if active {
-        (theme::CONTROL_PILL_BG, Stroke::new(1.0_f32, theme::ACTIVE_PILL_BORDER))
+        (
+            theme::CONTROL_PILL_BG,
+            Stroke::new(1.0_f32, theme::ACTIVE_PILL_BORDER),
+        )
     } else {
         (Color32::TRANSPARENT, Stroke::NONE)
     };
@@ -162,18 +179,22 @@ fn source(ui: &mut egui::Ui, cx: &Context, obs: &mut ObsPane) {
     let output = platform::output_name();
     let heading = format!("ADD {} OUTPUT TO OBS", output.to_uppercase());
     widgets::section_card(ui, Some(&heading), |ui| {
-        paragraph(ui, if cfg!(target_os = "windows") {
-            "OBS displays the transparent DirectX 12 texture directly from your GPU via the OBS Spout2 plugin. Choose the resolution in Setup → App."
-        } else if cfg!(target_os = "linux") {
-            "Choose Window Capture (stock OBS on Wayland/X11) or obs-vkcapture (zero-copy Vulkan DMA-BUF), and open the clean \"HoodTuber Output\" window below."
-        } else {
-            "OBS displays the transparent Metal texture directly from your GPU. Choose the resolution in Setup → App."
-        });
+        paragraph(
+            ui,
+            if cfg!(target_os = "windows") {
+                "OBS displays the transparent DirectX 12 texture directly from your GPU via the OBS Spout2 plugin. Choose the resolution in Setup → App."
+            } else if cfg!(target_os = "linux") {
+                "Choose Window Capture (stock OBS on Wayland/X11) or obs-vkcapture (zero-copy Vulkan DMA-BUF), and open the clean \"HoodTuber Output\" window below."
+            } else {
+                "OBS displays the transparent Metal texture directly from your GPU. Choose the resolution in Setup → App."
+            },
+        );
         widgets::divider(ui);
         if cx.status.connected {
             obs.source(ui, cx);
         } else {
-            let text = format!("Connect to OBS in Step 1 to enable one-click {output} source creation.");
+            let text =
+                format!("Connect to OBS in Step 1 to enable one-click {output} source creation.");
             widgets::callout(ui, BadgeTone::Amber, &text);
         }
     });
@@ -188,11 +209,19 @@ fn summary(ui: &mut egui::Ui, cx: &Context) {
         (AudioSource::Mic, _, "") => "System default microphone".to_owned(),
         (AudioSource::Mic, _, device) => format!("Mic · {device}"),
     };
-    let light = if s.obs_source.is_empty() { "Optional" } else { &s.obs_source };
+    let light = if s.obs_source.is_empty() {
+        "Optional"
+    } else {
+        &s.obs_source
+    };
     let connected = cx.status.connected;
     widgets::section_card(ui, Some("READY CHECK"), |ui| {
         for (i, (name, ok, detail)) in [
-            ("OBS WebSocket", connected, if connected { "Connected" } else { "Optional" }),
+            (
+                "OBS WebSocket",
+                connected,
+                if connected { "Connected" } else { "Optional" },
+            ),
             ("Audio", s.hears_voice(), &audio),
             ("Ambient Light", !s.obs_source.is_empty(), light),
             ("Model", cx.active.is_some(), cx.model_name()),
@@ -204,7 +233,11 @@ fn summary(ui: &mut egui::Ui, cx: &Context) {
                 widgets::divider(ui);
             }
             widgets::setting_row(ui, name, None, |ui| {
-                let tone = if ok { BadgeTone::Success } else { BadgeTone::Neutral };
+                let tone = if ok {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Neutral
+                };
                 widgets::badge(ui, tone, detail, ok);
             });
         }

@@ -61,7 +61,7 @@ pub fn spawn(
     let mut settings_changes = state.settings.subscribe();
     settings_changes.mark_changed();
     let mut live = Live {
-        config: AnimSettings::from(&*settings),
+        config: settings.anim_settings(),
         settings,
         settings_changes,
         controls_changes: state.controls.subscribe(),
@@ -88,7 +88,11 @@ pub fn spawn(
 }
 
 impl Live {
-    fn run(&mut self, commands: &mpsc::Receiver<Command>, scenes: &mpsc::Receiver<(String, Scene)>) {
+    fn run(
+        &mut self,
+        commands: &mpsc::Receiver<Command>,
+        scenes: &mpsc::Receiver<(String, Scene)>,
+    ) {
         while !self.exchange.stop.load(Ordering::Relaxed) {
             // Settings first: a request that follows a change relies on it.
             self.follow_settings();
@@ -127,7 +131,7 @@ impl Live {
         if next.audio_source != self.settings.audio_source {
             self.gate.close();
         }
-        self.config = AnimSettings::from(&*next);
+        self.config = next.anim_settings();
         self.settings = next;
         let scale = self.settings.output_scale;
         if self.gpu.offscreen_tex.width() == OUTPUT_SIZE * scale {
@@ -168,7 +172,10 @@ impl Live {
         let scene = &mut self.gpu.scene;
         let manifest = scene.manifest.clone();
         for c in &manifest.controls {
-            let value = saved.and_then(|s| s.get(&c.id)).copied().unwrap_or(c.default);
+            let value = saved
+                .and_then(|s| s.get(&c.id))
+                .copied()
+                .unwrap_or(c.default);
             scene.graph.set_control(&manifest, &c.id, value);
         }
     }
@@ -271,7 +278,10 @@ impl Live {
         if !self.voice.listening() {
             return (self.gate.close(), false);
         }
-        (self.gate.mouth(self.voice.db(), self.settings.gate as f32), true)
+        (
+            self.gate.mouth(self.voice.db(), self.settings.gate as f32),
+            true,
+        )
     }
 
     fn frame(&mut self) {
@@ -300,7 +310,11 @@ impl Live {
 
         // Seconds in which the shown light covers about two thirds of a change.
         let time = self.settings.light_smooth as f32 / 100.;
-        let blend = if time > 0. { 1. - (-dt / time).exp() } else { 1. };
+        let blend = if time > 0. {
+            1. - (-dt / time).exp()
+        } else {
+            1.
+        };
         for (shown, target) in self.lights.iter_mut().zip(self.state.signals.lights()) {
             *shown += (target - *shown) * blend;
         }

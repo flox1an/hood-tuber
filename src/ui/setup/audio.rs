@@ -66,7 +66,8 @@ fn source(ui: &mut egui::Ui, cx: &Context) {
     match source {
         AudioSource::Obs => {
             let (current, inputs) = (&cx.settings.mic, &cx.status.inputs);
-            let picked = widgets::name_picker(ui, "obs_input", "Select OBS input…", current, inputs);
+            let picked =
+                widgets::name_picker(ui, "obs_input", "Select OBS input…", current, inputs);
             if let Some(input) = picked {
                 listen(cx, |s| s.mic = input);
             }

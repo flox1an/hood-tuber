@@ -23,7 +23,11 @@ fn red_picture() -> String {
     let mut encoder = png::Encoder::new(&mut png, 32, 18);
     encoder.set_color(png::ColorType::Rgb);
     let pixels = [255, 0, 0].repeat(32 * 18);
-    encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
     format!("data:image/png;base64,{}", B64.encode(png))
 }
 
@@ -43,7 +47,12 @@ fn answer(kind: &str) -> Value {
 }
 
 /// Serves connections until the test is over. `drop` ends the current one.
-async fn serve(listener: TcpListener, reject: bool, asked: UnboundedSender<String>, drop: Arc<tokio::sync::Notify>) {
+async fn serve(
+    listener: TcpListener,
+    reject: bool,
+    asked: UnboundedSender<String>,
+    drop: Arc<tokio::sync::Notify>,
+) {
     let hash = |text: String| B64.encode(Sha256::digest(text));
     while let Ok((stream, _)) = listener.accept().await {
         let mut ws = accept_async(stream).await.unwrap();
@@ -74,12 +83,17 @@ async fn serve(listener: TcpListener, reject: bool, asked: UnboundedSender<Strin
                 Some(1) => {
                     assert_eq!(d["authentication"], hash(hash("s".into()) + "c"));
                     if reject {
-                        let reason = CloseFrame { code: 4009.into(), reason: "".into() };
+                        let reason = CloseFrame {
+                            code: 4009.into(),
+                            reason: "".into(),
+                        };
                         let _ = ws.close(Some(reason)).await;
                         break;
                     }
                     identified = true;
-                    let _ = ws.send(Message::text(json!({"op": 2, "d": {}}).to_string())).await;
+                    let _ = ws
+                        .send(Message::text(json!({"op": 2, "d": {}}).to_string()))
+                        .await;
                 }
                 Some(6) => {
                     let kind = d["requestType"].as_str().unwrap();
@@ -122,13 +136,21 @@ async fn studio(name: &str, reject: bool) -> Studio {
     let drop = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(serve(listener, reject, tx, drop.clone()));
     let obs = spawn(state.clone());
-    Studio { state, obs, asked, drop }
+    Studio {
+        state,
+        obs,
+        asked,
+        drop,
+    }
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(8), "waiting for {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "waiting for {what}"
+        );
         sleep(Duration::from_millis(10)).await;
     }
 }
@@ -139,20 +161,42 @@ fn dark(state: &Shared) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_from_connecting_to_leaving() {
-    let Studio { state, obs, mut asked, drop } = studio("session", false).await;
+    let Studio {
+        state,
+        obs,
+        mut asked,
+        drop,
+    } = studio("session", false).await;
     obs.connect(state.settings.get().obs_port, String::new());
     until("sources", || state.status.get().inputs.len() == 2).await;
     assert!(state.status.get().connected && state.settings.get().enabled);
-    until("light", || !dark(&state) && state.status.get().light == LightState::Active).await;
+    until("light", || {
+        !dark(&state) && state.status.get().light == LightState::Active
+    })
+    .await;
     until("mouth", || state.signals.mouth() > 0.).await;
-    until("scene", || state.status.get().placement.as_ref().is_some_and(|p| p.width == 1920.)).await;
+    until("scene", || {
+        state
+            .status
+            .get()
+            .placement
+            .as_ref()
+            .is_some_and(|p| p.width == 1920.)
+    })
+    .await;
 
     obs.create_source();
-    until("new source", || state.status.get().source_feedback.starts_with("Created")).await;
+    until("new source", || {
+        state.status.get().source_feedback.starts_with("Created")
+    })
+    .await;
 
     // Another character that ignores the light.
     state.status.update(|s| s.capabilities.ambient = false);
-    until("darkness", || dark(&state) && state.status.get().light == LightState::Off).await;
+    until("darkness", || {
+        dark(&state) && state.status.get().light == LightState::Off
+    })
+    .await;
     state.status.update(|s| s.capabilities.ambient = true);
     until("light again", || !dark(&state)).await;
 
@@ -180,9 +224,17 @@ async fn a_session_from_connecting_to_leaving() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_password_is_not_tried_again() {
-    let Studio { state, obs, mut asked, .. } = studio("password", true).await;
+    let Studio {
+        state,
+        obs,
+        mut asked,
+        ..
+    } = studio("password", true).await;
     obs.connect(state.settings.get().obs_port, String::new());
-    until("rejection", || state.status.get().message == "OBS password rejected").await;
+    until("rejection", || {
+        state.status.get().message == "OBS password rejected"
+    })
+    .await;
     sleep(RETRY * 3).await;
     assert_eq!(asked.recv().await.as_deref(), Some("connection"));
     assert!(asked.try_recv().is_err());

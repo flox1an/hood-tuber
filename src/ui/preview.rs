@@ -8,7 +8,11 @@ pub const BACKDROPS: [(Backdrop, &str, Color32); 6] = [
     (Backdrop::Dark, "Dark", theme::SIDEBAR_BG),
     (Backdrop::Mid, "Mid", Color32::from_rgb(0x6b, 0x6b, 0x73)),
     (Backdrop::White, "White", Color32::WHITE),
-    (Backdrop::Green, "Green", Color32::from_rgb(0x00, 0xb1, 0x40)),
+    (
+        Backdrop::Green,
+        "Green",
+        Color32::from_rgb(0x00, 0xb1, 0x40),
+    ),
     (Backdrop::Blue, "Blue", Color32::from_rgb(0x00, 0x47, 0xbb)),
 ];
 

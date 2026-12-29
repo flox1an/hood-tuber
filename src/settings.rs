@@ -2,9 +2,11 @@
 //! The JSON file keeps the names it had before the struct existed.
 use crate::data::{write_json, DataDir};
 use anyhow::{ensure, Result};
-use serde::{de::Error as _, ser::SerializeMap, Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{env, fs, ops::RangeInclusive};
+
+pub use hoodtuber_engine::channels::{Channel, ChannelSetting, Channels, TypingMode};
 
 pub const GATE_DB: RangeInclusive<i32> = -65..=-20;
 pub const LIGHT_HZ: RangeInclusive<i32> = 3..=30;
@@ -23,24 +25,6 @@ pub enum AudioSource {
     Mic,
 }
 
-/// What moves the hands on the keyboard.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TypingMode {
-    #[default]
-    Demo,
-    Keys,
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LinuxOutput {
-    #[default]
-    Window,
-    Vkcapture,
-}
-
 /// What the preview shows behind the avatar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,107 +38,12 @@ pub enum Backdrop {
     Blue,
 }
 
-/// A motion channel that runs by itself or is held by hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    Yaw,
-    Head,
-    Nod,
-    Brow,
-    Eyes,
-    Contact,
-    Blink,
-    Mouth,
-    Hood,
-    Arms,
-}
-
-impl Channel {
-    pub const ALL: [Channel; 10] = [
-        Channel::Yaw,
-        Channel::Head,
-        Channel::Nod,
-        Channel::Brow,
-        Channel::Eyes,
-        Channel::Contact,
-        Channel::Blink,
-        Channel::Mouth,
-        Channel::Hood,
-        Channel::Arms,
-    ];
-    /// Name in the settings file and in character packages.
-    pub const fn key(self) -> &'static str {
-        match self {
-            Channel::Yaw => "yaw",
-            Channel::Head => "head",
-            Channel::Nod => "nod",
-            Channel::Brow => "brow",
-            Channel::Eyes => "eyes",
-            Channel::Contact => "contact",
-            Channel::Blink => "blink",
-            Channel::Mouth => "mouth",
-            Channel::Hood => "hood",
-            Channel::Arms => "arms",
-        }
-    }
-    pub const fn range(self) -> RangeInclusive<i32> {
-        match self {
-            Channel::Contact | Channel::Blink | Channel::Mouth => 0..=100,
-            _ => -100..=100,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChannelSetting {
-    pub value: i32,
-    pub auto: bool,
-}
-
-/// Stored as `"head": 0, "autohead": true` beside the other settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Channels([ChannelSetting; Channel::ALL.len()]);
-
-impl Default for Channels {
-    fn default() -> Self {
-        Self([ChannelSetting { value: 0, auto: true }; Channel::ALL.len()])
-    }
-}
-impl std::ops::Index<Channel> for Channels {
-    type Output = ChannelSetting;
-    fn index(&self, c: Channel) -> &ChannelSetting {
-        &self.0[c as usize]
-    }
-}
-impl std::ops::IndexMut<Channel> for Channels {
-    fn index_mut(&mut self, c: Channel) -> &mut ChannelSetting {
-        &mut self.0[c as usize]
-    }
-}
-impl Serialize for Channels {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut map = s.serialize_map(Some(Channel::ALL.len() * 2))?;
-        for c in Channel::ALL {
-            map.serialize_entry(c.key(), &self[c].value)?;
-            map.serialize_entry(&format!("auto{}", c.key()), &self[c].auto)?;
-        }
-        map.end()
-    }
-}
-impl<'de> Deserialize<'de> for Channels {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let map = Map::deserialize(d)?;
-        let mut channels = Self::default();
-        for c in Channel::ALL {
-            if let Some(v) = map.get(c.key()) {
-                channels[c].value = i32::deserialize(v).map_err(D::Error::custom)?;
-            }
-            if let Some(v) = map.get(&format!("auto{}", c.key())) {
-                channels[c].auto = bool::deserialize(v).map_err(D::Error::custom)?;
-            }
-        }
-        Ok(channels)
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxOutput {
+    #[default]
+    Window,
+    Vkcapture,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -249,12 +138,24 @@ impl Settings {
         within("lightSmooth", self.light_smooth, PERCENT)?;
         within("posX", self.pos_x, PERCENT)?;
         within("posY", self.pos_y, PERCENT)?;
-        ensure!(OUTPUT_SCALE.contains(&self.output_scale), "outputScale must be 1, 2 or 3");
-        ensure!(matches!(self.target_fps, 30 | 60), "targetFps must be 30 or 60");
+        ensure!(
+            OUTPUT_SCALE.contains(&self.output_scale),
+            "outputScale must be 1, 2 or 3"
+        );
+        ensure!(
+            matches!(self.target_fps, 30 | 60),
+            "targetFps must be 30 or 60"
+        );
         for c in Channel::ALL {
             within(c.key(), self.channels[c].value, c.range())?;
         }
-        for text in [&self.model, &self.avatar_name, &self.mic, &self.mic_device, &self.obs_source] {
+        for text in [
+            &self.model,
+            &self.avatar_name,
+            &self.mic,
+            &self.mic_device,
+            &self.obs_source,
+        ] {
             ensure!(text.len() <= MAX_TEXT, "Text is too long");
         }
         Ok(())
@@ -271,6 +172,16 @@ impl Settings {
     pub fn hears_voice(&self) -> bool {
         self.audio_source == AudioSource::Mic || !self.obs_mic().is_empty()
     }
+    /// The subset of settings read by the animation engine every frame.
+    pub fn anim_settings(&self) -> hoodtuber_engine::AnimSettings {
+        hoodtuber_engine::AnimSettings {
+            running: self.running,
+            typing: self.typing,
+            accepts_typing: true,
+            mic_active: self.hears_voice(),
+            channels: self.channels,
+        }
+    }
     /// Name of the avatar's source in OBS, never empty.
     pub fn source_name(&self) -> &str {
         match self.avatar_name.trim() {
@@ -285,7 +196,9 @@ impl Settings {
         let mut good = serde_json::to_value(Self::default()).expect("settings are plain data");
         let mut ignored = vec![];
         for (key, value) in raw.as_object().into_iter().flatten() {
-            let Some(slot) = good.get_mut(key) else { continue };
+            let Some(slot) = good.get_mut(key) else {
+                continue;
+            };
             let before = std::mem::replace(slot, value.clone());
             let ok = Self::deserialize(&good).is_ok_and(|s| s.check().is_ok());
             if !ok {
@@ -307,7 +220,11 @@ impl Settings {
 
     pub fn load(data: &DataDir) -> Result<Self> {
         let file = data.settings();
-        let source = if file.exists() { Some(file.clone()) } else { older_file() };
+        let source = if file.exists() {
+            Some(file.clone())
+        } else {
+            older_file()
+        };
         let settings = match source {
             Some(source) => {
                 let raw: Value = serde_json::from_slice(&fs::read(&source)?)?;
@@ -371,7 +288,13 @@ mod tests {
         .unwrap();
         let (settings, ignored) = read(old.clone());
         assert!(ignored.is_empty(), "{ignored:?}");
-        assert_eq!(settings.channels[Channel::Head], ChannelSetting { value: -12, auto: false });
+        assert_eq!(
+            settings.channels[Channel::Head],
+            ChannelSetting {
+                value: -12,
+                auto: false
+            }
+        );
         assert_eq!(serde_json::to_value(&settings).unwrap(), old);
     }
 
@@ -381,7 +304,10 @@ mod tests {
             "size": 0, "previewBg": "red", "outputScale": 4, "blink": -1, "autoeyes": "no",
             "password": "secret", "posX": 9
         }));
-        let mut expected = Settings { pos_x: 9, ..Default::default() };
+        let mut expected = Settings {
+            pos_x: 9,
+            ..Default::default()
+        };
         assert_eq!(s, expected);
         assert_eq!(ignored.len(), 5, "{ignored:?}");
         expected.gate = 0;
@@ -394,7 +320,13 @@ mod tests {
         let source = |v| read(v).0.audio_source;
         assert_eq!(source(json!({"mic": "Mic/Aux"})), AudioSource::Obs);
         assert_eq!(source(json!({"mouthShapes": true})), AudioSource::Mic);
-        assert_eq!(source(json!({"mic": "Mic/Aux", "voiceEnabled": false})), AudioSource::Off);
-        assert_eq!(source(json!({"mic": "Mic/Aux", "audioSource": "off"})), AudioSource::Off);
+        assert_eq!(
+            source(json!({"mic": "Mic/Aux", "voiceEnabled": false})),
+            AudioSource::Off
+        );
+        assert_eq!(
+            source(json!({"mic": "Mic/Aux", "audioSource": "off"})),
+            AudioSource::Off
+        );
     }
 }

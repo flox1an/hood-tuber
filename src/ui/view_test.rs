@@ -61,7 +61,8 @@ impl Window {
             let _enter = runtime.enter();
             Services::start(AppState::new(library, settings, status))
         };
-        let (renderer, view) = Renderer::spawn(&services.state, services.voice.clone(), gpu.clone());
+        let (renderer, view) =
+            Renderer::spawn(&services.state, services.voice.clone(), gpu.clone());
         let mut painter = gpu.map(|gpu| {
             let painter = egui_wgpu::Renderer::new(&gpu.device, FORMAT, None, 1, false);
             (gpu, painter)
@@ -114,14 +115,19 @@ impl Window {
     fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(20), "waiting for {what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "waiting for {what}"
+            );
             std::thread::sleep(Duration::from_millis(20));
             self.frame();
         }
     }
     fn click(&mut self, text: &str) {
         let at = self.texts.iter().find(|(t, _)| t == text);
-        let at = at.unwrap_or_else(|| panic!("no {text} in {:?}", self.texts)).1;
+        let at = at
+            .unwrap_or_else(|| panic!("no {text} in {:?}", self.texts))
+            .1;
         self.events.push(Event::PointerMoved(at));
         self.frame();
         for pressed in [true, false] {
@@ -152,16 +158,24 @@ impl Window {
 
     /// Saves the last frame if somebody asked for pictures.
     fn picture(&mut self, name: &str) {
-        let Some(dir) = std::env::var_os("UI_DIR") else { return };
+        let Some(dir) = std::env::var_os("UI_DIR") else {
+            return;
+        };
         // Pictures of the library arrive a little later.
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(20));
             self.frame();
         }
-        let (Some((gpu, painter)), Some(shown)) = (&mut self.painter, self.shown.take()) else { return };
+        let (Some((gpu, painter)), Some(shown)) = (&mut self.painter, self.shown.take()) else {
+            return;
+        };
         const SCALE: f32 = 2.;
         let size = [(self.size.x * SCALE) as u32, (self.size.y * SCALE) as u32];
-        let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: extent,
@@ -173,7 +187,10 @@ impl Window {
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: SCALE };
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: SCALE,
+        };
         let jobs = self.ctx.tessellate(shown.shapes, SCALE);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         painter.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
@@ -203,10 +220,15 @@ impl Window {
             bytes_per_row: Some(row),
             rows_per_image: None,
         };
-        let copy = wgpu::TexelCopyBufferInfo { buffer: &buffer, layout };
+        let copy = wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout,
+        };
         encoder.copy_texture_to_buffer(target.as_image_copy(), copy, extent);
         gpu.queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         gpu.device.poll(wgpu::Maintain::Wait);
         let data = buffer.slice(..).get_mapped_range();
         let pixels: Vec<u8> = data
@@ -217,7 +239,10 @@ impl Window {
         let file = fs::File::create(Path::new(&dir).join(format!("{name}.png"))).unwrap();
         let mut png = png::Encoder::new(file, size[0], size[1]);
         png.set_color(png::ColorType::Rgba);
-        png.write_header().unwrap().write_image_data(&pixels).unwrap();
+        png.write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
         self.settle();
     }
 }
@@ -326,21 +351,34 @@ fn a_live_character_follows_the_window_and_its_files() {
 
     // A broken file is reported and the picture stays; a repaired one clears the message.
     let state = w.app.services.state.clone();
-    let file = state.library.folder("mina-layered").unwrap().join("character.json");
+    let file = state
+        .library
+        .folder("mina-layered")
+        .unwrap()
+        .join("character.json");
     let original = fs::read(&file).unwrap();
     fs::write(&file, "{").unwrap();
-    w.wait("an error", |w| !w.app.services.state.status.get().render_error.is_empty());
+    w.wait("an error", |w| {
+        !w.app.services.state.status.get().render_error.is_empty()
+    });
     assert!(w.app.renderer.active().is_some());
     fs::write(&file, original).unwrap();
-    w.wait("recovery", |w| w.app.services.state.status.get().render_error.is_empty());
+    w.wait("recovery", |w| {
+        w.app.services.state.status.get().render_error.is_empty()
+    });
     state.configure(|s| {
         s.model = "panda".into();
         s.output_scale = 2;
     });
-    w.wait("Panda", |w| w.app.renderer.active().is_some_and(|a| a.id == "panda"));
+    w.wait("Panda", |w| {
+        w.app.renderer.active().is_some_and(|a| a.id == "panda")
+    });
     // Neither the dance nor its button exist here.
     w.wait("no dance", |w| !w.app.renderer.live().is_on(5));
-    assert_eq!(w.app.renderer.snapshot().unwrap().1, 2 * crate::engine::renderer::OUTPUT_SIZE);
+    assert_eq!(
+        w.app.renderer.snapshot().unwrap().1,
+        2 * crate::engine::renderer::OUTPUT_SIZE
+    );
 }
 
 #[test]

@@ -67,8 +67,13 @@ impl Mic {
 
 /// The loudest channel of an input in dB.
 fn level(data: &Value, input: &str) -> Option<f32> {
-    let found = data["inputs"].as_array()?.iter().find(|i| i["inputName"] == input)?;
-    let channels = found["inputLevelsMul"].as_array().filter(|c| !c.is_empty())?;
+    let found = data["inputs"]
+        .as_array()?
+        .iter()
+        .find(|i| i["inputName"] == input)?;
+    let channels = found["inputLevelsMul"]
+        .as_array()
+        .filter(|c| !c.is_empty())?;
     let loudest = channels
         .iter()
         .filter_map(|c| c.get(0)?.as_f64())
@@ -85,7 +90,11 @@ mod tests {
     #[test]
     fn only_a_live_input_opens_the_mouth() {
         let signals = Signals::default();
-        let s = Settings { mic: "Mic".into(), audio_source: AudioSource::Obs, ..Default::default() };
+        let s = Settings {
+            mic: "Mic".into(),
+            audio_source: AudioSource::Obs,
+            ..Default::default()
+        };
         let loud = json!({"inputs": [{"inputName": "Mic", "inputLevelsMul": [[0.01, 0., 0.], [0.5, 0., 0.]]}]});
         let mut mic = Mic::default();
         mic.select(&signals);

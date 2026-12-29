@@ -114,8 +114,13 @@ mod imp {
                 return DIGITS.len() + Expression::ALL.len();
             }
             let actions = (0..DIGITS.len()).map(|i| (DIGITS[i], CONTROL | OPTION, i as u32));
-            let moods = (0..Expression::ALL.len())
-                .map(|i| (DIGITS[i], CONTROL | OPTION | SHIFT, (EXPRESSIONS + i) as u32));
+            let moods = (0..Expression::ALL.len()).map(|i| {
+                (
+                    DIGITS[i],
+                    CONTROL | OPTION | SHIFT,
+                    (EXPRESSIONS + i) as u32,
+                )
+            });
             for (code, modifiers, id) in actions.chain(moods) {
                 let mut out = std::ptr::null_mut();
                 let key = HotKeyId {
@@ -159,7 +164,12 @@ mod imp {
             for i in 0..Expression::ALL.len().min(9) {
                 let vk = 0x31u32 + i as u32;
                 if unsafe {
-                    RegisterHotKey(HWND::default(), (EXPRESSIONS + i) as i32, base | MOD_SHIFT, vk)
+                    RegisterHotKey(
+                        HWND::default(),
+                        (EXPRESSIONS + i) as i32,
+                        base | MOD_SHIFT,
+                        vk,
+                    )
                 }
                 .is_err()
                 {

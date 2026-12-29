@@ -95,13 +95,21 @@ fn status_pill(ui: &mut egui::Ui, cx: &Context) {
         if lit { "Active" } else { "Off" },
     );
     let dots = [
-        if connected { theme::SUCCESS } else { theme::AMBER },
+        if connected {
+            theme::SUCCESS
+        } else {
+            theme::AMBER
+        },
         match (broken, streaming) {
             (true, _) => theme::DANGER,
             (_, true) => theme::SUCCESS,
             _ => theme::TEXT_MUTED,
         },
-        if lit { theme::ACCENT_FILL } else { theme::TEXT_MUTED },
+        if lit {
+            theme::ACCENT_FILL
+        } else {
+            theme::TEXT_MUTED
+        },
     ];
     let pill = egui::Frame::new()
         .fill(theme::CONTROL_TRACK_BG)

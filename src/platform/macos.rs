@@ -35,8 +35,7 @@ pub fn open(url: &str) {
     let _ = Command::new("/usr/bin/open").arg(url).status();
 }
 fn launch_path() -> PathBuf {
-    PathBuf::from(env::var_os("HOME").unwrap())
-        .join("Library/LaunchAgents/local.hoodtuber.plist")
+    PathBuf::from(env::var_os("HOME").unwrap()).join("Library/LaunchAgents/local.hoodtuber.plist")
 }
 pub fn startup_enabled() -> bool {
     launch_path().is_file()

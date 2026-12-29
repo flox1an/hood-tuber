@@ -121,12 +121,8 @@ impl View {
                                             .color(theme::TEXT_SECONDARY),
                                     );
                                     for &cidx in children {
-                                        if dep_chip(
-                                            ui,
-                                            &self.m.layers[cidx].id,
-                                            BadgeTone::Neutral,
-                                        )
-                                        .clicked()
+                                        if dep_chip(ui, &self.m.layers[cidx].id, BadgeTone::Neutral)
+                                            .clicked()
                                         {
                                             jump = Some(Selection::Layer(cidx));
                                         }
@@ -156,10 +152,7 @@ impl View {
                         kv_row(ui, "Opacity", &format!("{:.2}", l.opacity));
                     });
 
-                    if l.mask.is_some()
-                        || l.clip.is_some()
-                        || l.rim.is_some()
-                        || l.bounds.is_some()
+                    if l.mask.is_some() || l.clip.is_some() || l.rim.is_some() || l.bounds.is_some()
                     {
                         widgets::section_card(ui, Some("MASKS & BOUNDS"), |ui| {
                             if let Some(m) = &l.mask {
@@ -449,7 +442,11 @@ impl View {
                     let Some(expr) = self.m.outputs.get(idx).cloned() else {
                         return;
                     };
-                    widgets::pane_header(ui, &format!("Output #{}", idx + 1), Some("Shader output"));
+                    widgets::pane_header(
+                        ui,
+                        &format!("Output #{}", idx + 1),
+                        Some("Shader output"),
+                    );
                     widgets::section_card(ui, Some("EXPRESSION"), |ui| {
                         ui.monospace(&expr);
                     });

@@ -124,8 +124,12 @@ pub fn toggle_switch(ui: &mut Ui, label: &str, checked: &mut bool) -> egui::Resp
     if response.has_focus() {
         let ring = Stroke::new(1.5_f32, theme::ACCENT_TEXT);
         let around = rect.expand(2.0);
-        ui.painter()
-            .rect_stroke(around, CornerRadius::same(12), ring, egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            around,
+            CornerRadius::same(12),
+            ring,
+            egui::StrokeKind::Outside,
+        );
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -266,9 +270,17 @@ pub fn tile_grid<T>(
 /// A small choice with a color in front of it.
 pub fn swatch_chip(ui: &mut Ui, label: &str, swatch: Color32, active: bool) -> egui::Response {
     let (fill, edge, text) = if active {
-        (theme::CONTROL_PILL_BG, theme::ACCENT_FILL, theme::TEXT_PRIMARY)
+        (
+            theme::CONTROL_PILL_BG,
+            theme::ACCENT_FILL,
+            theme::TEXT_PRIMARY,
+        )
     } else {
-        (theme::CONTROL_TRACK_BG, theme::CARD_BORDER, theme::TEXT_SECONDARY)
+        (
+            theme::CONTROL_TRACK_BG,
+            theme::CARD_BORDER,
+            theme::TEXT_SECONDARY,
+        )
     };
     let response = egui::Frame::new()
         .fill(fill)
@@ -287,7 +299,12 @@ pub fn swatch_chip(ui: &mut Ui, label: &str, swatch: Color32, active: bool) -> e
         .response
         .interact(Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), active, label)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            ui.is_enabled(),
+            active,
+            label,
+        )
     });
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -392,9 +409,7 @@ pub fn dropdown_button(ui: &mut Ui, label: &str, open: bool) -> egui::Response {
     } else {
         theme::TEXT_PRIMARY
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, fg);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
     let pad_x = 12.0;
     let chevron_space = 18.0;
     let width = (galley.size().x + pad_x * 2.0 + chevron_space).max(88.0);
@@ -447,7 +462,14 @@ pub fn dropdown_button(ui: &mut Ui, label: &str, open: bool) -> egui::Response {
     };
     p.add(egui::Shape::line(
         chevron,
-        Stroke::new(1.5_f32, if open { theme::ACCENT_TEXT } else { theme::TEXT_SECONDARY }),
+        Stroke::new(
+            1.5_f32,
+            if open {
+                theme::ACCENT_TEXT
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        ),
     ));
 
     resp
@@ -505,7 +527,9 @@ fn grid_tile(
         TileMark::Radio(on) => {
             egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), on, label)
         }
-        TileMark::Play => egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label),
+        TileMark::Play => {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        }
     });
     let painter = ui.painter();
     let fill = if on {

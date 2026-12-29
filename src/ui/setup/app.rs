@@ -47,13 +47,18 @@ pub fn draw(ui: &mut egui::Ui, cx: &Context) {
 }
 
 fn performance(ui: &mut egui::Ui, cx: &Context) {
-    let about = format!("Starts automatically when you sign in to {}.", platform::os_name());
+    let about = format!(
+        "Starts automatically when you sign in to {}.",
+        platform::os_name()
+    );
     let login = cx.status.autostart;
     if let Some(on) = widgets::toggle_row(ui, "Launch at login", Some(&about), login) {
         if let Err(error) = platform::autostart(on) {
             cx.state.fail(&error);
         }
-        cx.state.status.update(|s| s.autostart = platform::startup_enabled());
+        cx.state
+            .status
+            .update(|s| s.autostart = platform::startup_enabled());
     }
     widgets::divider(ui);
     let output = platform::output_name();

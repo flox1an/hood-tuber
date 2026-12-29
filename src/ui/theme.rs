@@ -58,7 +58,9 @@ pub fn side_panel() -> egui::Frame {
 }
 /// The area behind the preview.
 pub fn canvas() -> egui::Frame {
-    egui::Frame::new().fill(WINDOW_BG).inner_margin(Margin::same(16))
+    egui::Frame::new()
+        .fill(WINDOW_BG)
+        .inner_margin(Margin::same(16))
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
@@ -119,9 +121,10 @@ fn load_system_fonts(ctx: &egui::Context) {
 
     let mut try_add = |name: &str, path: &str, family: egui::FontFamily, prepend: bool| {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             let list = fonts.families.entry(family).or_default();
             if prepend {
                 list.insert(0, name.to_owned());
@@ -148,9 +151,10 @@ fn load_system_fonts(ctx: &egui::Context) {
         );
         if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
             let name = "apple_symbols".to_owned();
-            fonts
-                .font_data
-                .insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                name.clone(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -181,9 +185,10 @@ fn load_system_fonts(ctx: &egui::Context) {
         );
         if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
             let name = "segoe_symbols".to_owned();
-            fonts
-                .font_data
-                .insert(name.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                name.clone(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -238,7 +243,9 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             ctx.fonts(|f| {
                 let font = egui::FontId::proportional(14.0);
-                for ch in ['▾', '▴', '✓', '→', '←', '—', '–', '−', '…', '·', '±', '°', '×'] {
+                for ch in [
+                    '▾', '▴', '✓', '→', '←', '—', '–', '−', '…', '·', '±', '°', '×',
+                ] {
                     assert!(
                         f.has_glyph(&font, ch),
                         "Missing glyph for {ch:?} (U+{:04X})",

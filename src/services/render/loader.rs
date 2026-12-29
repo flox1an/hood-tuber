@@ -39,11 +39,15 @@ pub fn spawn(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let id = state.settings.get().model.clone();
-            let Ok(dir) = state.library.folder(&id) else { continue };
+            let Ok(dir) = state.library.folder(&id) else {
+                continue;
+            };
             if watched.as_ref().is_none_or(|w| w.dir() != dir) {
                 watched = Some(PackageWatch::new(dir.clone()));
             }
-            let Some(watch) = watched.as_mut() else { continue };
+            let Some(watch) = watched.as_mut() else {
+                continue;
+            };
             let current = (id.clone(), watch.stamp());
             if loaded.as_ref() == Some(&current) {
                 continue;
@@ -62,7 +66,9 @@ pub fn spawn(
                     }
                 }
                 Err(e) => {
-                    state.status.update(|s| s.render_error = format!("{id} · {e:#}"));
+                    state
+                        .status
+                        .update(|s| s.render_error = format!("{id} · {e:#}"));
                 }
             }
         }

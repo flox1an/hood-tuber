@@ -116,7 +116,12 @@ pub fn geometry(bg: &Value, avatar: &Value) -> Option<Area> {
     (x < 1. && y < 1. && x + w > 0. && y + h > 0.).then_some(Area { x, y, w, h })
 }
 /// Averages the six patches of a PNG in linear light. `buf` is reused between frames.
-pub fn sample(bytes: &[u8], s: &Settings, tracked: Option<Area>, buf: &mut Vec<u8>) -> Result<Lights> {
+pub fn sample(
+    bytes: &[u8],
+    s: &Settings,
+    tracked: Option<Area>,
+    buf: &mut Vec<u8>,
+) -> Result<Lights> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;

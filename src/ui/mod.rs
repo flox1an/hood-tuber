@@ -12,9 +12,9 @@ mod studio;
 mod theme;
 mod thumbnails;
 mod toasts;
-mod widgets;
 #[cfg(test)]
 mod view_test;
+mod widgets;
 
 use crate::{
     engine::gpu::{device_descriptor, instance_descriptor, Gpu},
@@ -104,7 +104,9 @@ impl App {
         let screen = self.guide.is_none().then_some(self.screen);
         egui::TopBottomPanel::top("header")
             .frame(theme::panel(theme::SIDEBAR_BG, Margin::symmetric(16, 10)))
-            .show(ctx, |ui| header::draw(ui, &cx, screen, self.picker.is_open()));
+            .show(ctx, |ui| {
+                header::draw(ui, &cx, screen, self.picker.is_open())
+            });
         self.draw_screen(ctx, &cx);
 
         self.crop.draw(ctx, &cx);
@@ -182,7 +184,8 @@ fn shortcuts(ctx: &egui::Context, cx: &Context) {
 
 /// A PNG dropped onto the window becomes a character.
 fn drop_pictures(ctx: &egui::Context, cx: &Context) {
-    let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+    let (hovering, dropped) =
+        ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
     for path in dropped.into_iter().filter_map(|f| f.path) {
         characters::import(cx.state, path);
     }
@@ -194,7 +197,11 @@ fn drop_pictures(ctx: &egui::Context, cx: &Context) {
                 theme::panel(theme::CARD_BG, Margin::symmetric(28, 20))
                     .corner_radius(theme::CARD_RADIUS)
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Drop a PNG to add it as a character").size(15.0).strong());
+                        ui.label(
+                            RichText::new("Drop a PNG to add it as a character")
+                                .size(15.0)
+                                .strong(),
+                        );
                     });
             });
     }
@@ -212,7 +219,10 @@ impl eframe::App for App {
         }
         let (minimized, focused) = ctx.input(|i| {
             let window = i.viewport();
-            (window.minimized.unwrap_or(false), window.focused.unwrap_or(true))
+            (
+                window.minimized.unwrap_or(false),
+                window.focused.unwrap_or(true),
+            )
         });
         let unfocused_too = self.services.state.preferences.get().animate_unfocused;
         let animating = self.capture_window || (!minimized && (focused || unfocused_too));

@@ -134,7 +134,11 @@ impl Follower {
         let id = &spec.id;
         // A formula never reaches 0 Hz: a slider must not switch the spring off.
         // Without a spring a trail or pendulum would always be 0.
-        let lowest = if spec.kind == NodeKind::Spring { 0. } else { 0.05 };
+        let lowest = if spec.kind == NodeKind::Spring {
+            0.
+        } else {
+            0.05
+        };
         self.hz = Constant::compile(&spec.hz, ids, (lowest, 8.), (0.05, 8.), id)?;
         let (default, number, formula) = match spec.kind {
             NodeKind::Spring => (0., (0., 2.), (0., 2.)),
@@ -433,10 +437,10 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{package, renderer::RigParams};
+    use crate::{package, renderer::RigParams};
     fn setup(name: &str) -> (Manifest, Graph, AvatarUniforms) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("character")
+            .join("../../character")
             .join(name);
         let mut m = package::read(&dir).unwrap();
         m.name = "Copy".into();
@@ -515,8 +519,7 @@ mod tests {
     }
     #[test]
     fn pendulum_hangs_swings_through_and_starts_at_rest() {
-        let node =
-            r#"{"id":"n","input":"yaw 100 *","kind":"pendulum","hz":1.5,"damping":0.1,"length":50}"#;
+        let node = r#"{"id":"n","input":"yaw 100 *","kind":"pendulum","hz":1.5,"damping":0.1,"length":50}"#;
         assert!(run(node, 1., |_| 0.8, 60).iter().all(|&x| x == 0.));
         for fps in [30, 60] {
             let swing = run(node, 1., ramp, fps);

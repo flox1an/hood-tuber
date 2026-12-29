@@ -154,14 +154,16 @@ async fn run(
             match end {
                 None => break,
                 Some(End::Password) => {
-                    state.status.update(|s| s.message = "OBS password rejected".into());
+                    state
+                        .status
+                        .update(|s| s.message = "OBS password rejected".into());
                     break;
                 }
                 Some(End::Lost) => {}
             }
-            state
-                .status
-                .update(|s| s.message = format!("Waiting for OBS · retrying in {} s", RETRY.as_secs()));
+            state.status.update(|s| {
+                s.message = format!("Waiting for OBS · retrying in {} s", RETRY.as_secs())
+            });
             tokio::select! {
                 action = connection.recv() => {
                     next = action;

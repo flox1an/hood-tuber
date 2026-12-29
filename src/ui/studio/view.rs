@@ -63,22 +63,21 @@ impl Textures {
             ColorImage::from_rgba_premultiplied(size, &rgba),
             Default::default(),
         );
-        let overlay = match shown {
-            Shown::Art => None,
-            Shown::Mask => l
-                .mask
-                .as_ref()
-                .map(|file| load_overlay(ctx, dir, file, Color32::from_rgb(243, 68, 99), true)),
-            Shown::Clip => l
-                .clip
-                .as_ref()
-                .map(|file| load_overlay(ctx, dir, file, Color32::from_rgb(96, 165, 250), true)),
-            Shown::Rim => l
-                .rim
-                .as_ref()
-                .map(|file| load_overlay(ctx, dir, file, Color32::from_rgb(154, 239, 206), false)),
-        }
-        .transpose()?;
+        let overlay =
+            match shown {
+                Shown::Art => None,
+                Shown::Mask => l
+                    .mask
+                    .as_ref()
+                    .map(|file| load_overlay(ctx, dir, file, Color32::from_rgb(243, 68, 99), true)),
+                Shown::Clip => l.clip.as_ref().map(|file| {
+                    load_overlay(ctx, dir, file, Color32::from_rgb(96, 165, 250), true)
+                }),
+                Shown::Rim => l.rim.as_ref().map(|file| {
+                    load_overlay(ctx, dir, file, Color32::from_rgb(154, 239, 206), false)
+                }),
+            }
+            .transpose()?;
         Ok(Self { art, overlay })
     }
 }
@@ -173,9 +172,13 @@ impl View {
         let mut out = Vec::new();
         for (i, n) in self.m.nodes.iter().enumerate() {
             if expr_uses_token(&n.input, token)
-                || n.paused.as_deref().is_some_and(|p| expr_uses_token(p, token))
+                || n.paused
+                    .as_deref()
+                    .is_some_and(|p| expr_uses_token(p, token))
                 || rate_uses_token(&n.hz, token)
-                || n.damping.as_ref().is_some_and(|d| rate_uses_token(d, token))
+                || n.damping
+                    .as_ref()
+                    .is_some_and(|d| rate_uses_token(d, token))
             {
                 out.push((Selection::Node(i), format!("node · {}", n.id)));
             }

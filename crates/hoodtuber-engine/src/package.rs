@@ -126,7 +126,11 @@ pub struct Button {
 impl Button {
     /// Whether the action stays on until it is played again.
     pub fn is_switch(&self) -> bool {
-        self.toggle || matches!(self.action, Some(LiveAction::LookAtCamera | LiveAction::BurstTyping))
+        self.toggle
+            || matches!(
+                self.action,
+                Some(LiveAction::LookAtCamera | LiveAction::BurstTyping)
+            )
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -299,7 +303,9 @@ impl Manifest {
     pub fn find_action(&self, name: &str) -> Option<usize> {
         self.actions.iter().position(|a| {
             a.label.eq_ignore_ascii_case(name)
-                || a.signal.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(name))
+                || a.signal
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
         })
     }
     /// Whether anything in the package reads this signal.

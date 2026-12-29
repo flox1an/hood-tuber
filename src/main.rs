@@ -121,7 +121,10 @@ fn open_state(data: DataDir) -> Result<Shared> {
     let models = library.scan()?;
     match library::resolve(&models, &settings.model) {
         Some(id) => settings.model = id,
-        None => eprintln!("No characters found in {}", library.data().models().display()),
+        None => eprintln!(
+            "No characters found in {}",
+            library.data().models().display()
+        ),
     }
     let status = Status {
         message: "OBS disconnected".into(),
@@ -137,7 +140,9 @@ async fn stop_on_signal(state: Shared) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let Ok(mut terminate) = signal(SignalKind::terminate()) else { return };
+        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
+            return;
+        };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = terminate.recv() => {}

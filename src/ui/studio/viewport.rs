@@ -8,7 +8,11 @@ use crate::ui::{
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 impl View {
-    pub(super) fn draw_viewport(&mut self, ui: &mut egui::Ui, preview_tex: Option<egui::TextureId>) {
+    pub(super) fn draw_viewport(
+        &mut self,
+        ui: &mut egui::Ui,
+        preview_tex: Option<egui::TextureId>,
+    ) {
         match self.selection.clone() {
             Selection::Layer(idx) => {
                 if idx >= self.m.layers.len() {
@@ -66,7 +70,8 @@ impl View {
                 );
 
                 if let Some((_, _, tex)) = &self.textures {
-                    ui.painter().image(tex.art.id(), canvas, WHOLE, Color32::WHITE);
+                    ui.painter()
+                        .image(tex.art.id(), canvas, WHOLE, Color32::WHITE);
                     if let Some(ov) = &tex.overlay {
                         ui.painter().image(ov.id(), canvas, WHOLE, Color32::WHITE);
                     }
@@ -144,12 +149,8 @@ impl View {
                     egui::StrokeKind::Inside,
                 );
                 if let Some(tex_id) = preview_tex {
-                    ui.painter().image(
-                        tex_id,
-                        canvas.shrink(4.0),
-                        WHOLE,
-                        Color32::WHITE,
-                    );
+                    ui.painter()
+                        .image(tex_id, canvas.shrink(4.0), WHOLE, Color32::WHITE);
                 } else {
                     ui.painter().text(
                         canvas.center(),

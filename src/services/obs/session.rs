@@ -79,7 +79,11 @@ struct Socket(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>);
 
 impl Socket {
     async fn write(&mut self, message: Value) -> Result<()> {
-        timeout(WRITE_TIMEOUT, self.0.send(Message::Text(message.to_string().into()))).await??;
+        timeout(
+            WRITE_TIMEOUT,
+            self.0.send(Message::Text(message.to_string().into())),
+        )
+        .await??;
         Ok(())
     }
     async fn ask(&mut self, kind: &str, id: &str, data: Value) -> Result<()> {
@@ -230,7 +234,10 @@ impl<'a> Session<'a> {
             next = next.min(at);
         }
         if !self.light.source.is_empty() {
-            let picture = self.light.waiting.map_or(self.light.capture_at, |at| at + IMAGE_TIMEOUT);
+            let picture = self
+                .light
+                .waiting
+                .map_or(self.light.capture_at, |at| at + IMAGE_TIMEOUT);
             next = next.min(self.light.locate_at).min(picture);
         }
         next
@@ -246,7 +253,10 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         if now >= self.last_ping + PING {
-            self.socket.0.send(Message::Ping(Default::default())).await?;
+            self.socket
+                .0
+                .send(Message::Ping(Default::default()))
+                .await?;
             self.last_ping = now;
         }
         if self.input != self.settings.obs_mic() {
@@ -261,7 +271,9 @@ impl<'a> Session<'a> {
         }
         if now >= self.light.locate_at {
             self.light.locate_at = now + LOCATE;
-            self.socket.ask("GetCurrentProgramScene", "program", json!({})).await?;
+            self.socket
+                .ask("GetCurrentProgramScene", "program", json!({}))
+                .await?;
         }
         match self.light.waiting {
             Some(at) => ensure!(now < at + IMAGE_TIMEOUT, "OBS image timeout"),
@@ -345,7 +357,8 @@ impl<'a> Session<'a> {
         let d = &packet["d"];
         match packet["op"].as_i64() {
             Some(0) => {
-                let mut identify = json!({"rpcVersion": 1, "eventSubscriptions": self.subscriptions()});
+                let mut identify =
+                    json!({"rpcVersion": 1, "eventSubscriptions": self.subscriptions()});
                 let auth = &d["authentication"];
                 if auth.is_object() {
                     let secret = hash(self.password.to_owned() + text(auth, "salt"));
@@ -429,7 +442,8 @@ impl<'a> Session<'a> {
                 }
             }
             id if id == self.mic.request_id() => {
-                self.mic.set_muted(r["inputMuted"].as_bool(), &self.state.signals);
+                self.mic
+                    .set_muted(r["inputMuted"].as_bool(), &self.state.signals);
             }
             id if id == self.light.request_id() => self.picture(r),
             _ => {}
@@ -446,12 +460,16 @@ impl<'a> Session<'a> {
     }
 
     fn picture(&mut self, response: &Value) {
-        let Some(asked) = self.light.waiting.take() else { return };
+        let Some(asked) = self.light.waiting.take() else {
+            return;
+        };
         let area = self.placement.area;
         let lights = text(response, "imageData")
             .split_once(',')
             .and_then(|(_, data)| B64.decode(data).ok())
-            .and_then(|png| lighting::sample(&png, &self.settings, area, &mut self.light.buffer).ok());
+            .and_then(|png| {
+                lighting::sample(&png, &self.settings, area, &mut self.light.buffer).ok()
+            });
         let found = lights.is_some();
         match lights {
             Some(lights) => {
@@ -467,7 +485,11 @@ impl<'a> Session<'a> {
             }
         }
         self.state.status.update(|s| {
-            s.light = if found { LightState::Active } else { LightState::NoImage };
+            s.light = if found {
+                LightState::Active
+            } else {
+                LightState::NoImage
+            };
         });
     }
 
@@ -503,7 +525,9 @@ impl<'a> Session<'a> {
             return self.list_scene().await;
         }
         self.source_feedback(match (status["code"].as_i64(), text(status, "comment")) {
-            (Some(ALREADY_EXISTS), _) => format!("A source named \"{name}\" already exists in OBS."),
+            (Some(ALREADY_EXISTS), _) => {
+                format!("A source named \"{name}\" already exists in OBS.")
+            }
             (_, "") => "Could not create source in OBS.".into(),
             (_, comment) => format!("OBS error: {comment}"),
         });
@@ -524,7 +548,10 @@ fn avatar_source(settings: &Settings, output_id: &str) -> (&'static str, Value) 
     }
     #[cfg(target_os = "windows")]
     {
-        ("spout_capture", json!({"spout_sender": "HoodTuber", "composite_mode": 0}))
+        (
+            "spout_capture",
+            json!({"spout_sender": "HoodTuber", "composite_mode": 0}),
+        )
     }
     #[cfg(target_os = "linux")]
     {
@@ -533,7 +560,10 @@ fn avatar_source(settings: &Settings, output_id: &str) -> (&'static str, Value) 
         } else if platform::is_wayland() {
             ("pipewire-window-capture-source", json!({}))
         } else {
-            ("xcomposite_input", json!({"capture_window": "HoodTuber Output"}))
+            (
+                "xcomposite_input",
+                json!({"capture_window": "HoodTuber Output"}),
+            )
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -552,9 +582,12 @@ fn placement(response: &Value, s: &Settings, scene: &str) -> Placement {
     let background = only(&|i| i["sourceName"] == s.obs_source.as_str());
     let avatar = only(&|i| {
         i["sourceName"] == s.avatar_name.as_str()
-            && i["inputKind"].as_str().is_some_and(|k| AVATAR_KINDS.contains(&k))
+            && i["inputKind"]
+                .as_str()
+                .is_some_and(|k| AVATAR_KINDS.contains(&k))
     });
-    let transform = |item: Option<&Value>| item.map_or(Value::Null, |i| i["sceneItemTransform"].clone());
+    let transform =
+        |item: Option<&Value>| item.map_or(Value::Null, |i| i["sceneItemTransform"].clone());
     let (background, avatar) = (transform(background), transform(avatar));
     Placement {
         scene: scene.to_owned(),

@@ -65,7 +65,12 @@ fn expressions(ui: &mut egui::Ui, cx: &Context, m: &Manifest, live: LiveState) {
     widgets::tile_grid(ui, "live_expressions", offered, |ui, width, (i, &e)| {
         let on = live.expression == e;
         let tile = widgets::expression_tile(ui, width, e.label(), shortcut(i).as_deref(), on);
-        let mut tip = format!("{} · {}+Shift+{}", e.label(), platform::shortcut_modifier(), i + 1);
+        let mut tip = format!(
+            "{} · {}+Shift+{}",
+            e.label(),
+            platform::shortcut_modifier(),
+            i + 1
+        );
         if on && e != Expression::Neutral {
             tip.push_str("\nClick again for Neutral");
         }
@@ -77,12 +82,17 @@ fn expressions(ui: &mut egui::Ui, cx: &Context, m: &Manifest, live: LiveState) {
 }
 
 fn actions(ui: &mut egui::Ui, cx: &Context, m: &Manifest, live: LiveState) {
-    widgets::tile_grid(ui, "live_actions", m.actions.iter().enumerate(), |ui, width, (i, a)| {
-        let state = a.is_switch().then(|| live.is_on(i));
-        if widgets::action_tile(ui, width, &a.label, shortcut(i).as_deref(), state).clicked() {
-            cx.renderer.action(i);
-        }
-    });
+    widgets::tile_grid(
+        ui,
+        "live_actions",
+        m.actions.iter().enumerate(),
+        |ui, width, (i, a)| {
+            let state = a.is_switch().then(|| live.is_on(i));
+            if widgets::action_tile(ui, width, &a.label, shortcut(i).as_deref(), state).clicked() {
+                cx.renderer.action(i);
+            }
+        },
+    );
 }
 
 /// Shown only for what this character and setup make use of.

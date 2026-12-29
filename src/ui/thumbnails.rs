@@ -80,7 +80,8 @@ impl Thumbnails {
         let text = visuals.text_color();
         let painter = ui.painter();
         painter.rect(rect, 10.0, fill, stroke, egui::StrokeKind::Inside);
-        let picture = egui::Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(72.0, 72.0));
+        let picture =
+            egui::Rect::from_min_size(rect.min + egui::vec2(7.0, 6.0), egui::vec2(72.0, 72.0));
         if let Some(texture) = self.textures.get(id) {
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(texture.id(), picture, uv, egui::Color32::WHITE);
@@ -94,7 +95,11 @@ impl Thumbnails {
         job.halign = egui::Align::Center;
         job.wrap.max_rows = 2;
         let galley = painter.layout_job(job);
-        painter.galley(egui::pos2(rect.center().x, picture.max.y + 1.0), galley, text);
+        painter.galley(
+            egui::pos2(rect.center().x, picture.max.y + 1.0),
+            galley,
+            text,
+        );
         response
     }
 }
@@ -105,7 +110,11 @@ fn load(dir: &Path) -> Option<egui::ColorImage> {
     let name = m
         .icon
         .clone()
-        .or_else(|| dir.join("avatar.png").is_file().then(|| "avatar.png".to_owned()))
+        .or_else(|| {
+            dir.join("avatar.png")
+                .is_file()
+                .then(|| "avatar.png".to_owned())
+        })
         .or_else(|| m.layers.first().map(|l| l.image.clone()))?;
     let bytes = std::fs::read(package::asset(dir, &name).ok()?).ok()?;
     let image = image::decode(&bytes).ok()?;
@@ -120,8 +129,13 @@ fn load(dir: &Path) -> Option<egui::ColorImage> {
             for sy in y * side / SIZE..((y + 1) * side / SIZE).max(y * side / SIZE + 1) {
                 for sx in x * side / SIZE..((x + 1) * side / SIZE).max(x * side / SIZE + 1) {
                     count += 1;
-                    let (px, py) = (sx.checked_sub((side - w) / 2), sy.checked_sub((side - h) / 2));
-                    let (Some(px), Some(py)) = (px, py) else { continue };
+                    let (px, py) = (
+                        sx.checked_sub((side - w) / 2),
+                        sy.checked_sub((side - h) / 2),
+                    );
+                    let (Some(px), Some(py)) = (px, py) else {
+                        continue;
+                    };
                     if px >= w || py >= h {
                         continue;
                     }

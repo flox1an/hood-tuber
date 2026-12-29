@@ -1,4 +1,4 @@
-use crate::settings::{Channel, Channels, Settings, TypingMode};
+use crate::channels::{Channel, Channels, TypingMode};
 use serde::{Deserialize, Serialize};
 
 /// Priority levels from lowest to highest.
@@ -75,14 +75,14 @@ impl AnimSettings {
     }
 }
 
-impl From<&Settings> for AnimSettings {
-    fn from(s: &Settings) -> Self {
+impl Default for AnimSettings {
+    fn default() -> Self {
         Self {
-            running: s.running,
-            typing: s.typing,
+            running: true,
+            typing: TypingMode::Off,
             accepts_typing: true,
-            mic_active: s.hears_voice(),
-            channels: s.channels,
+            mic_active: true,
+            channels: Channels::default(),
         }
     }
 }
@@ -501,7 +501,11 @@ impl AnimationEngine {
                     Expression::Tired => -0.25,
                     Expression::Focused => -0.8,
                 };
-                let speech = if mic_active { 0.35 * self.mouth_pose } else { 0.0 };
+                let speech = if mic_active {
+                    0.35 * self.mouth_pose
+                } else {
+                    0.0
+                };
                 let attentive = if self.looking { 0.35 } else { 0.0 };
                 (mood + speech + attentive - 0.2 * blink.resolve(0.0)).clamp(-1.0, 1.0)
             } else {
@@ -517,10 +521,7 @@ impl AnimationEngine {
             },
             nod: nod.resolve(0.0),
             eyes: eyes.resolve(0.0),
-            contact: if running
-                && cfg.auto(Channel::Contact)
-                && !self.looking
-            {
+            contact: if running && cfg.auto(Channel::Contact) && !self.looking {
                 self.contact
             } else {
                 target_contact
@@ -543,19 +544,23 @@ mod tests {
     fn panda_ignores_keyboard_demo_and_burst() {
         let mut eng = AnimationEngine::default();
         eng.trigger(LiveAction::BurstTyping);
-        let mut settings = Settings::default();
 
         for mode in [TypingMode::Keys, TypingMode::Demo] {
-            settings.typing = mode;
-            let mut cfg = AnimSettings::from(&settings);
-            cfg.accepts_typing = false;
+            let cfg = AnimSettings {
+                typing: mode,
+                accepts_typing: false,
+                ..AnimSettings::default()
+            };
             for _ in 0..360 {
                 let pose = eng.step(1. / 60., &cfg, true, 0.);
                 assert_eq!(pose.taps, [0., 0.]);
                 assert!(pose.nod < 0.5);
             }
         }
-        let other = AnimSettings::from(&Settings::default());
+        let other = AnimSettings {
+            typing: TypingMode::Demo,
+            ..AnimSettings::default()
+        };
         assert!((0..60).any(|_| eng.step(1. / 60., &other, true, 0.).taps != [0., 0.]));
     }
 
@@ -573,7 +578,7 @@ mod tests {
     #[test]
     fn manual_action_beats_expression() {
         let mut eng = AnimationEngine::default();
-        let cfg = AnimSettings::from(&Settings::default());
+        let cfg = AnimSettings::default();
         eng.set_expression(Expression::Smirk);
         eng.trigger(LiveAction::LookAtCamera);
         let pose = eng.step(0.016, &cfg, false, 0.0);

@@ -1,0 +1,21 @@
+{
+  "fps": 60,
+  "steps": [
+    {"pose": {}, "frames": 60},
+    {"action": "Wink", "frames": 36, "every": 6},
+    {"action": "Nod yes", "frames": 66, "every": 11},
+    {"action": "Shake no", "frames": 84, "every": 7},
+    {"action": "Heart eyes", "frames": 54},
+    {"action": "Blush", "frames": 48},
+    {"action": "Heart eyes", "frames": 36},
+    {"action": "Blush", "frames": 48},
+    {"action": "Listening", "frames": 90, "every": 30},
+    {"action": "Thinking", "frames": 90, "every": 30},
+    {"action": "Sleeping", "frames": 144, "every": 48},
+    {"action": "Sleeping", "frames": 90},
+    {"action": "Thinking", "frames": 60},
+    {"action": "Listening", "frames": 48},
+    {"action": "Look at camera", "frames": 42, "voice": 0.75},
+    {"frames": 54, "voice": 0.1}
+  ]
+}

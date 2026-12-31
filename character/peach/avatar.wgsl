@@ -42,7 +42,17 @@ fn art(p: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(art_tex, samp, p / 2048.0, 0.0);
 }
 
-fn eye(p: vec2<f32>, base: vec3<f32>, right: bool) -> vec3<f32> {
+// Two 192 px iris cutouts, left then right, at the resolution of the painted inset.
+fn heart_iris(d: vec2<f32>, right: bool, power: f32) -> vec4<f32> {
+    let center = vec2<f32>(select(96.0, 288.0, right), 96.0);
+    let local = (d - vec2<f32>(0.0, 5.0)) * 1.76;
+    if abs(local.x) >= 96.0 || abs(local.y) >= 96.0 { return vec4<f32>(0.0); }
+    let inset = textureSampleLevel(art_tex, samp, (center + local) / vec2<f32>(384.0, 192.0), 0.0);
+    let lit = min(vec3<f32>(inset.a), inset.rgb * (0.90 + 0.23 * power));
+    return vec4<f32>(lit, inset.a) * smoothstep(0.0, 0.68, power);
+}
+
+fn eye(p: vec2<f32>, base: vec4<f32>, right: bool) -> vec4<f32> {
     let center = select(u.eyes_lr.xy, u.eyes_lr.zw, right)*px;
     let d = (p-center)*(44.0/u.taps_eye.z);
     let side = select(-1.0,1.0,right);
@@ -51,12 +61,22 @@ fn eye(p: vec2<f32>, base: vec3<f32>, right: bool) -> vec3<f32> {
     if x < -90.0 || x > 124.0 || abs(y)>85.0 { return base; }
 
     // Shift the iris inside the inked lash line. Taper at the corners and lash roots.
-    let gaze = u.motion0.z*(1.0-u.motion0.w);
+    let power = placement.signals.w;
+    let listening = smoothstep(0.0, 0.68, power);
+    let contact = max(u.motion0.w, listening);
+    let gaze = u.motion0.z*(1.0-contact);
     let iris = band(x,31.0,63.0)*band(y-2.0,26.0,57.0);
-    let offset = vec2<f32>(7.0*gaze, 3.0*u.motion0.y-5.0*u.motion0.w-1.6*gaze);
-    var rgb = art(p-iris*offset).rgb;
-    let blink = u.motion1.x*select(1.0,1.0-u.hair.z,right);
-    if blink<0.001 { return rgb; }
+    let offset = vec2<f32>(7.0*gaze, 3.0*mix(u.motion0.y,-0.08,listening)-5.0*contact-1.6*gaze)
+               + vec2<f32>(11.0,-10.0)*u.extra.z*(1.0-u.motion0.w);
+    let overlay = placement.params.y > 0.5;
+    var color = base;
+    if overlay {
+        color = heart_iris(d - iris * offset, right, power);
+    } else {
+        color = vec4<f32>(art(p-iris*offset).rgb, base.a);
+    }
+    let blink = max(u.extra.w, u.motion1.x*select(1.0,1.0-u.hair.z,right));
+    if blink<0.001 { return color; }
 
     // The two outer corners and the tips of the bangs differ in the source.
     // Trace the upper fringe and lower lashes independently in the source square.
@@ -95,16 +115,20 @@ fn eye(p: vec2<f32>, base: vec3<f32>, right: bool) -> vec3<f32> {
     let high = mix(-76.0,lid,blink);
     let low = mix(67.0,lid,smoothstep(0.42,1.0,blink));
     let cover = max(smoothstep(0.82,1.0,blink),max(1.0-smoothstep(high-2.0,high+1.5,y),smoothstep(low-2.0,low+2.0,y)));
-    let skin = mix(u.skin_lighting.rgb - vec3<f32>(0.009,0.069,0.049)*smoothstep(3.0,63.0,y),art(p+vec2<f32>(side*23.0,0.0)).rgb,hair);
-    let ink = vec3<f32>(0.205,0.111,0.109);
     let thickness = 1.0+3.0*band(x-35.0,22.0,79.0);
     let lash = band(y-high,thickness-0.7,thickness+1.0)*band(x-22.0,57.0,68.0);
     let flick = band(y-high+0.42*(x-62.0),0.4,2.1)*band(x-72.0,8.0,14.0);
     let shade = band(y-high+4.0,3.0,14.0)*band(x-22.0,48.0,72.0);
-    let contour = mix(skin,vec3<f32>(0.35,0.19,0.15),0.84*band(edge,0.4,1.65));
-    let shut = mix(rgb,contour-vec3<f32>(0.025,0.056,0.038)*shade,cover);
     let line = max(lash,flick)*smoothstep(0.12,0.45,blink);
-    return mix(rgb,mix(shut,ink,line),zone);
+    if overlay {
+        // Keep exactly the amount of the iris left visible by both lid and lashes.
+        return color * mix(1.0, (1.0-cover)*(1.0-line), zone);
+    }
+    let skin = mix(u.skin_lighting.rgb - vec3<f32>(0.009,0.069,0.049)*smoothstep(3.0,63.0,y),art(p+vec2<f32>(side*23.0,0.0)).rgb,hair);
+    let ink = vec3<f32>(0.205,0.111,0.109);
+    let contour = mix(skin,vec3<f32>(0.35,0.19,0.15),0.84*band(edge,0.4,1.65));
+    let shut = mix(color.rgb,contour-vec3<f32>(0.025,0.056,0.038)*shade,cover);
+    return vec4<f32>(mix(color.rgb,mix(shut,ink,line),zone), color.a);
 }
 
 fn lips(p: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
@@ -176,10 +200,127 @@ fn shoe_ceiling(x: f32) -> f32 {
     return mix(mix(y_left, 1795.0, tl), y_right, tr);
 }
 
+fn turn(p: vec2<f32>, a: f32) -> vec2<f32> {
+    return vec2<f32>(cos(a)*p.x + sin(a)*p.y, cos(a)*p.y - sin(a)*p.x);
+}
+
+fn inked(edge: f32, fill: vec3<f32>, width: f32) -> vec4<f32> {
+    let alpha = 1.0 - smoothstep(width - 1.4, width + 1.4, edge);
+    let rgb = mix(fill, vec3<f32>(0.29, 0.135, 0.18), smoothstep(-1.4, 1.4, edge));
+    return vec4<f32>(rgb * alpha, alpha);
+}
+
+fn pondering(p: vec2<f32>, t: f32) -> vec4<f32> {
+    let q = p - vec2<f32>(1695.0, 157.0 + 9.0 * sin(t * 2.1));
+    var cloud = length(q - vec2<f32>(-145.0, 2.0)) - 88.0;
+    cloud = min(cloud, length(q - vec2<f32>(-75.0, -43.0)) - 105.0);
+    cloud = min(cloud, length(q - vec2<f32>(53.0, -39.0)) - 112.0);
+    cloud = min(cloud, length(q - vec2<f32>(143.0, 4.0)) - 89.0);
+    cloud = min(cloud, length(q - vec2<f32>(65.0, 47.0)) - 93.0);
+    cloud = min(cloud, length(q - vec2<f32>(-64.0, 44.0)) - 103.0);
+    cloud = min(cloud, length(q - vec2<f32>(-173.0, 150.0)) - 26.0);
+    cloud = min(cloud, length(q - vec2<f32>(-232.0, 194.0)) - 13.0);
+    let shade = smoothstep(31.0, 119.0, q.y) * smoothstep(-22.0, -14.0, cloud);
+    let paper = vec3<f32>(1.0, 0.984, 0.935) - vec3<f32>(0.02, 0.12, 0.10) * shade;
+    let bubble = inked(cloud, paper, 9.0);
+
+    // First a question, then a small flash of recognition.
+    let beat = t * 3.2;
+    let m = turn(q - vec2<f32>(-60.0, -29.0 - 20.0 * max(0.0, sin(beat))), -0.15 + 0.09 * sin(beat));
+    let hook = select(abs(length(m) - 46.0), length(m + vec2<f32>(46.0, 0.0)), m.y > 0.0 && m.x < 0.0);
+    let stem = length(vec2<f32>(m.x, m.y - clamp(m.y, 46.0, 63.0)));
+    let dot_dist = length(m - vec2<f32>(0.0, 114.0)) - 2.0;
+    let question = inked(min(hook, min(stem, dot_dist)) - 14.0, vec3<f32>(1.0, 0.44, 0.61), 7.0);
+
+    let pop = max(0.0, -sin(beat));
+    let b = turn(q - vec2<f32>(65.0, 0.0 - 18.0 * pop), 0.19 + 0.08 * pop);
+    let bar = length(vec2<f32>(b.x, b.y - clamp(b.y, -59.0, 25.0))) - (17.0 - 0.10 * b.y);
+    let point = length(b - vec2<f32>(0.0, 80.0)) - 18.0;
+    let bang = inked(min(bar, point), vec3<f32>(1.0, 0.73 + 0.12 * pop, 0.22), 7.0);
+    return question + bang + bubble * (1.0 - question.a - bang.a);
+}
+
+fn over(front: vec4<f32>, back: vec4<f32>) -> vec4<f32> {
+    return front + back * (1.0 - front.a);
+}
+
+// Local coordinates point to the right, with the sheep facing left.
+fn sheep(p: vec2<f32>, jump: f32, step: f32) -> vec4<f32> {
+    if abs(p.x) > 140.0 || abs(p.y) > 108.0 { return vec4<f32>(0.0); }
+    let ink = vec3<f32>(0.28, 0.17, 0.24);
+    let fleece = vec3<f32>(1.0, 0.985, 0.91);
+    let feet = turn(vec2<f32>(abs(p.x) - 36.0, p.y - 37.0), -0.88 * jump + 0.28 * step);
+    let leg = length(vec2<f32>(feet.x, feet.y - clamp(feet.y, 0.0, 34.0)));
+    let legs = inked(leg - 6.0, ink, 4.0);
+    let x = abs(p.x - 6.0);
+    var wool = length(vec2<f32>(x * 0.75, p.y)) - 53.0;
+    wool = min(wool, length(p - vec2<f32>(6.0, -37.0)) - 33.0);
+    wool = min(wool, length(vec2<f32>(x - 40.0, p.y + 26.0)) - 32.0);
+    wool = min(wool, length(vec2<f32>(x - 54.0, p.y - 8.0)) - 30.0);
+    wool = min(wool, length(vec2<f32>(x - 29.0, p.y - 32.0)) - 27.0);
+    wool = min(wool, length(p - vec2<f32>(93.0, -11.0)) - 15.0);
+    let shade = smoothstep(8.0, 50.0, p.y) * smoothstep(-17.0, -9.0, wool);
+    let body = inked(wool, mix(fleece, vec3<f32>(0.87, 0.80, 0.89), shade), 6.0);
+
+    let h = p - vec2<f32>(-65.0, -7.0);
+    let ear = turn(vec2<f32>(abs(h.x) - 43.0, h.y + 12.0), 0.48 - 0.35 * jump);
+    let ears = inked(length(vec2<f32>(ear.x, ear.y * 1.8)) - 20.0, vec3<f32>(0.92, 0.57, 0.58), 5.5);
+    let muzzle = vec2<f32>(abs(h.x + 5.0), h.y);
+    let cheek = band(length(muzzle - vec2<f32>(25.0, 16.0)), 5.0, 10.0);
+    var face = mix(vec3<f32>(0.46, 0.34, 0.40), vec3<f32>(1.0, 0.61, 0.66), cheek);
+    let eye_dot = length(muzzle - vec2<f32>(17.0, 2.0)) - 5.2;
+    let nose = length(vec2<f32>(muzzle.x, (muzzle.y - 17.0) * 1.4)) - 5.0;
+    face = mix(face, fleece, 1.0 - smoothstep(-1.0, 1.0, min(eye_dot, nose)));
+    let head = inked(length(vec2<f32>(h.x, h.y * 0.91)) - 38.0, face, 6.0);
+    let tuft = min(length(vec2<f32>(abs(h.x) - 19.0, h.y + 31.0)) - 18.0,
+                   length(h + vec2<f32>(0.0, 44.0)) - 20.0);
+    return over(inked(tuft, fleece, 5.0), over(head, over(ears, over(body, legs))));
+}
+
+fn dozing(p: vec2<f32>, t: f32) -> vec4<f32> {
+    let q = p - vec2<f32>(1745.0, 337.0);
+    if abs(q.x) > 400.0 || q.y > 32.0 { return vec4<f32>(0.0); }
+    let post = length(vec2<f32>(abs(q.x) - 63.0, q.y - clamp(q.y, -78.0, 0.0))) - 11.0;
+    let rail = length(vec2<f32>(q.x - clamp(q.x, -87.0, 87.0), abs(q.y + 39.0) - 18.0)) - 9.0;
+    let wood = vec3<f32>(0.92, 0.61, 0.42);
+    var scene = over(inked(rail, wood, 5.0), inked(post, wood * 0.87, 5.0));
+
+    // Two alternating phases keep a lamb in view as its neighbour lands.
+    for (var i = 0; i < 2; i++) {
+        let phase = fract(t / 3.8 + f32(i) * 0.5);
+        let x = 285.0 - 570.0 * phase;
+        let fade = band(x, 185.0, 280.0);
+        if fade > 0.0 {
+            let jump = max(0.0, 1.0 - (x * x) / (228.0 * 228.0));
+            let stride = sin(phase * 37.7);
+            let center = vec2<f32>(x, -63.0 - 164.0 * jump - 6.0 * abs(stride));
+            let pose = turn(q - center, 0.002 * clamp(x, -150.0, 150.0) * jump);
+            scene = over(sheep(pose / 0.84, jump, stride) * fade, scene);
+        }
+    }
+    return scene;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let neck = u.lip_neck.zw*px;
     var p = (in.uv-0.5)*2200.0 + vec2<f32>(1024.0,1010.0);
+    let thinking = u.extra.z;
+    let sleeping = u.extra.w;
+    if placement.params.x > 0.5 {
+        if thinking + sleeping <= 0.0 { return vec4<f32>(0.0); }
+        let time = placement.signals.x;
+        var marks = vec4<f32>(0.0);
+        if thinking > 0.0 {
+            // Only the thought bubble follows the head. Keep the fence still.
+            let drift = clamp(51.0 * placement.signals.y + 57.0 * u.hair.x, -175.0, 164.0);
+            marks += pondering(p - vec2<f32>(drift, 0.0), time) * thinking;
+        }
+        if sleeping > 0.0 { marks += dozing(p, time) * sleeping; }
+        return marks;
+    }
+    let overlay = placement.params.y > 0.5;
+    if overlay && placement.signals.w <= 0.0 { return vec4<f32>(0.0); }
     let ground = floor_shadow(p)*u.extra.y;
 
     // Grounded motion: rigid leg pivots + soft hoodie/sleeve sway — strictly 0 on both shoes.
@@ -229,8 +370,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let side = select(-1.0,1.0,dx>0.0);
     let roll = u.hair.x;
     let yaw = u.hair.y;
-    let nod = u.motion0.y;
-    let breath = u.motion1.z;
+    let nod = mix(u.motion0.y, -0.08, smoothstep(0.0, 0.68, placement.signals.w)) * (1.0 - sleeping - 0.65 * thinking) - 0.52 * thinking + 1.28 * sleeping;
+    let breath = u.motion1.z * (1.0 - sleeping);
     // Keep the crossed shoes grounded. Both sleeves taper into one pair of touching cuffs.
     let chest = band(y-1060.0,150.0,482.0)*band(x,340.0,462.0);
     p.y += chest*u.body.x;
@@ -247,9 +388,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     p -= skull*vec2<f32>(roll*12.0+yaw*8.0,24.0*nod-4.0*breath);
     let face = band(p.x-1020.0,174.0,385.0)*band(p.y-646.0,130.0,306.0);
     p -= face*vec2<f32>(yaw*18.0, nod*9.0);
+    if overlay { return eye(p, vec4<f32>(0.0), p.x>neck.x); }
     var c = art(p);
     if face>0.0 {
-        c = vec4<f32>(lips(p,eye(p,c.rgb,p.x>neck.x)),c.a);
+        c = vec4<f32>(lips(p,eye(p,c,p.x>neck.x).rgb),c.a);
     }
     if u.skin_lighting.w>0.001 && c.a>0.0 {
         let dist = textureSampleLevel(rim_tex,samp,p/2048.0,0.0).r*85.0;

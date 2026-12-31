@@ -1,0 +1,17 @@
+{
+  "fps": 60,
+  "steps": [
+    {"frames": 60, "every": 2},
+    {"frames": 288, "every": 2, "action": "Listening"},
+    {"frames": 2, "every": 2, "action": "Listening"},
+    {"frames": 150, "every": 2, "action": "Thinking"},
+    {"frames": 30, "every": 2, "action": "Thinking"},
+    {"frames": 18, "every": 2, "action": "Nod yes", "voice": 0.6},
+    {"frames": 14, "every": 2, "voice": 0.12},
+    {"frames": 16, "every": 2, "voice": 0.8},
+    {"frames": 50, "every": 2, "action": "Wink"},
+    {"frames": 210, "every": 2, "action": "Sleeping"},
+    {"frames": 90, "every": 2, "action": "Sleeping"},
+    {"frames": 32, "every": 2, "action": "Look at camera"}
+  ]
+}

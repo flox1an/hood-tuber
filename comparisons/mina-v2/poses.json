@@ -1,1 +1,0 @@
-{"fps":60,"outputScale":3,"steps":[{"pose":{}},{"pose":{"mouth":0.32}},{"pose":{"blink":0.5}},{"pose":{"blink":1}},{"pose":{"head":0.8,"yaw":0.75,"mouth":0.9,"form":0.7},"frames":30},{"pose":{"head":-0.8,"yaw":-0.8,"mouth":0.7,"form":-0.9,"blink":1,"wink":true},"frames":45}]}

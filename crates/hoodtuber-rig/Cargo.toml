@@ -1,0 +1,12 @@
+[package]
+name = "hoodtuber-rig"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "GPU-free VTuber rig: animation, channels, audio analysis, package format and graphs"
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+serde_json.workspace = true

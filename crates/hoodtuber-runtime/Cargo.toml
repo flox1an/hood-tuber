@@ -1,0 +1,25 @@
+[package]
+name = "hoodtuber-runtime"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+cpal.workspace = true
+hoodtuber-core.workspace = true
+hoodtuber-engine.workspace = true
+hoodtuber-obs.workspace = true
+hoodtuber-output.workspace = true
+hoodtuber-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+uds_windows.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

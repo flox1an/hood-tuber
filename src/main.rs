@@ -1,32 +1,21 @@
 //! HoodTuber. See ARCHITECTURE.md for how the modules fit together.
-// The types of the graphics library nest deeper than the default allows.
-#![recursion_limit = "256"]
-#[cfg(target_os = "macos")]
-#[macro_use]
-extern crate objc;
 mod cli;
-mod data;
-mod engine;
-mod library;
-mod lighting;
-mod output;
-mod platform;
-mod services;
-mod settings;
-mod state;
-mod ui;
+
 use anyhow::{bail, Result};
-use data::DataDir;
-use library::Library;
+use hoodtuber_core::{
+    data::DataDir,
+    library::{self, Library},
+    settings::Settings,
+    state::{AppState, Shared, Status},
+};
+use hoodtuber_platform as platform;
+use hoodtuber_runtime::Services;
 use serde_json::{json, Value};
-use services::Services;
-use settings::Settings;
-use state::{AppState, Shared, Status};
 use std::env;
 
 /// Returns false if the arguments only asked for information.
-fn parse_args() -> Result<bool> {
-    match env::args().nth(1).as_deref() {
+fn start_desktop(command: Option<&str>) -> Result<bool> {
+    match command {
         // Login items written by earlier versions still pass --login.
         None | Some("--login") => Ok(true),
         Some("-h" | "--help") => {
@@ -82,12 +71,11 @@ fn report(result: Result<Value>) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("validate" | "render" | "bench") => return report(engine::offline::run(&args)),
-        Some(command) if cli::COMMANDS.contains(&command) => return report(cli::run(&args)),
-        _ => {}
+    let command = args.first().map(String::as_str);
+    if command.is_some_and(|cmd| cli::COMMANDS.contains(&cmd)) {
+        return report(cli::run(&args));
     }
-    if !parse_args()? {
+    if !start_desktop(command)? {
         return Ok(());
     }
     let data = DataDir::locate()?;
@@ -106,7 +94,7 @@ fn main() -> Result<()> {
     println!("HoodTuber {}", env!("CARGO_PKG_VERSION"));
     println!("  Settings: {}", state.data.settings().display());
     runtime.spawn(stop_on_signal(state.clone()));
-    let result = ui::run(Services::start(state.clone()));
+    let result = hoodtuber_ui::run(Services::start(state.clone()));
     state.flush();
     result
 }
@@ -129,7 +117,7 @@ fn open_state(data: DataDir) -> Result<Shared> {
     let status = Status {
         message: "OBS disconnected".into(),
         autostart: platform::startup_enabled(),
-        models,
+        models: models.into(),
         ..Default::default()
     };
     Ok(AppState::new(library, settings, status))

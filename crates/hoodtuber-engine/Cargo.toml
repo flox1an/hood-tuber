@@ -1,20 +1,18 @@
 [package]
 name = "hoodtuber-engine"
-version = "0.2.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+publish = false
 description = "Reusable GPU VTuber character renderer with streaming audio lip-sync"
 
 [dependencies]
-anyhow = "1"
-bytemuck = { version = "1", features = ["derive"] }
-png = "0.18"
-pollster = "0.4"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-wgpu = "24"
+anyhow.workspace = true
+bytemuck.workspace = true
+hoodtuber-rig.workspace = true
+png.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Spout shares textures through Direct3D 12, which default wgpu leaves out on Windows.
-wgpu = { version = "24", features = ["dx12"] }
-
-[lints]
+wgpu = { workspace = true, features = ["dx12"] }

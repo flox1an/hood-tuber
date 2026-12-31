@@ -43,7 +43,7 @@ jobs:
             libgtk-3-dev
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
   # Spout, Syphon and the platform code exist only there.
   other-systems:
@@ -61,4 +61,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check
-        run: cargo check --locked --tests
+        run: cargo check --workspace --locked --all-targets

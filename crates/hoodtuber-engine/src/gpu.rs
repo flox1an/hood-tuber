@@ -1,6 +1,6 @@
 //! The graphics device, shared by the window, the renderer and the command line.
-use anyhow::{Context, Result};
-use wgpu;
+use crate::image::Image;
+use anyhow::{ensure, Context, Result};
 
 #[derive(Clone)]
 pub struct Gpu {
@@ -44,6 +44,66 @@ impl Gpu {
         let request = adapter.request_device(&device_descriptor(&adapter), None);
         let (device, queue) = pollster::block_on(request)?;
         Ok((Self { device, queue }, adapter.get_info().name))
+    }
+
+    /// Read a premultiplied, single-sample render target without GPU row padding.
+    /// The texture must belong to this device and allow COPY_SRC.
+    pub fn read_image(&self, texture: &wgpu::Texture) -> Result<Image> {
+        use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+        ensure!(
+            matches!(texture.format(), Bgra8Unorm | Rgba8Unorm)
+                && texture.dimension() == wgpu::TextureDimension::D2
+                && texture.depth_or_array_layers() == 1
+                && texture.sample_count() == 1
+                && texture.usage().contains(wgpu::TextureUsages::COPY_SRC),
+            "Expected a readable BGRA8 or RGBA8 render target"
+        );
+        let width = texture.width();
+        let height = texture.height();
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avatar_readback"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    bytes_per_row: Some(stride),
+                    ..Default::default()
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()??;
+        let data = buffer.slice(..).get_mapped_range();
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        let bgra = texture.format() == Bgra8Unorm;
+        for row in data.chunks_exact(stride as usize) {
+            let row = &row[..width as usize * 4];
+            if bgra {
+                for &[b, g, r, a] in row.as_chunks::<4>().0 {
+                    rgba.extend([r, g, b, a]);
+                }
+            } else {
+                rgba.extend_from_slice(row);
+            }
+        }
+        Ok(Image {
+            width,
+            height,
+            rgba,
+        })
     }
 
     /// Uploads a picture with one or four channels.

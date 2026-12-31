@@ -441,7 +441,7 @@ A package shader is a complete WGSL file. Copy an existing one. Keep:
 
 - the `Uniforms` push constant and group 0 bindings (`art_tex`, `rim_tex`, `samp`),
 - the vertex stage `vs_main`,
-- exactly the signature `@fragment\nfn fs_main(in: VsOut) -> @location(0) vec4<f32>`. For layers with placement the engine renames it to `shade_layer` and wraps it with the transform, mask and clip (`src/shaders/layer.wgsl`).
+- exactly the signature `@fragment\nfn fs_main(in: VsOut) -> @location(0) vec4<f32>`. For layers with placement the engine renames it to `shade_layer` and wraps it with the transform, mask and clip (`crates/hoodtuber-engine/src/shaders/layer.wgsl`).
 
 Output is premultiplied alpha.
 
@@ -629,7 +629,7 @@ Check every layer **alone** on a flat background: no foreign pixels (lashes in t
 | blink, gaze, mouth, lip shape | procedural face in the skull shader + `face` |
 | scene lighting on the character | `ambient: true`, `rim` set to the outline of the assembled figure (`silhouette.png` from the cut script), `ambient_light()` from `starlight-layered/avatar.wgsl`. It is a backlight on the edges and needs no painted highlights |
 | typing reaction | `keyboard: true`, `left`/`right` signals |
-| a new input or operator | requires a Rust change in `src/engine/` |
+| a new input or operator | requires a Rust change in `crates/hoodtuber-rig/src/graph.rs` |
 
 **Studio** is read-only: it shows each layer with its pivot and masks, plus bindings, face landmarks, springs and actions. All authoring happens in the files.
 

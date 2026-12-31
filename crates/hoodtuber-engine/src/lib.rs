@@ -6,22 +6,18 @@
 
 pub use wgpu;
 
-pub mod animation;
-pub mod audio;
-pub mod channels;
+pub use hoodtuber_rig::{animation, audio, channels, graph, package};
 pub mod gpu;
-pub mod graph;
 pub mod image;
 mod layer;
-pub mod package;
 pub mod player;
 pub mod renderer;
-mod spring;
 
-pub use animation::{AnimSettings, AnimationEngine, Expression, LiveAction, Pose, Priority};
-pub use audio::{Analyzer, Gate, HYSTERESIS_DB};
-pub use channels::{Channel, ChannelSetting, Channels, TypingMode};
 pub use gpu::{device_descriptor, instance_descriptor, Gpu};
+pub use hoodtuber_rig::{
+    Analyzer, AnimSettings, AnimationEngine, Channel, ChannelSetting, Channels, Expression, Gate,
+    LiveAction, Pose, Priority, TypingMode, HYSTERESIS_DB,
+};
 pub use player::AvatarPlayer;
 pub use renderer::{
     AvatarGpuResources, AvatarOutput, AvatarUniforms, Bindings, Lights, RigParams, Scene, Step,

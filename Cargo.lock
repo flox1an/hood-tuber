@@ -1637,27 +1637,28 @@ name = "hoodtuber"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
- "bytemuck",
- "cpal",
- "eframe",
- "foreign-types",
- "futures-util",
+ "hoodtuber-core",
  "hoodtuber-engine",
- "objc",
- "plist",
+ "hoodtuber-platform",
+ "hoodtuber-runtime",
+ "hoodtuber-ui",
  "png",
- "pollster",
- "rfd",
- "security-framework",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "hoodtuber-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hoodtuber-rig",
+ "png",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
- "tokio-tungstenite",
- "uds_windows",
- "wgpu",
- "windows 0.58.0",
 ]
 
 [[package]]
@@ -1666,11 +1667,91 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "hoodtuber-rig",
  "png",
  "pollster",
+ "wgpu",
+]
+
+[[package]]
+name = "hoodtuber-obs"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "hoodtuber-core",
+ "hoodtuber-platform",
+ "hoodtuber-rig",
+ "png",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "hoodtuber-output"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "foreign-types",
+ "hoodtuber-engine",
+ "objc",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "hoodtuber-platform"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "plist",
+ "security-framework",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "hoodtuber-rig"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
  "serde",
  "serde_json",
- "wgpu",
+]
+
+[[package]]
+name = "hoodtuber-runtime"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "hoodtuber-core",
+ "hoodtuber-engine",
+ "hoodtuber-obs",
+ "hoodtuber-output",
+ "hoodtuber-platform",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uds_windows",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "hoodtuber-ui"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "hoodtuber-core",
+ "hoodtuber-engine",
+ "hoodtuber-platform",
+ "hoodtuber-rig",
+ "hoodtuber-runtime",
+ "rfd",
+ "tokio",
 ]
 
 [[package]]

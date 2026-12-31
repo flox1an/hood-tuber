@@ -1,13 +1,13 @@
 use super::{
-    animation::Pose,
+    animation::{AnimSettings, AnimationEngine, Pose},
+    channels::Channel,
     gpu::Gpu,
     graph::Graph,
     image::{decode, rim_field, Image},
     layer::{self, Placement, Transform},
     package::{self, Manifest},
 };
-/// Six colors (RGB) followed by ambient light strength.
-pub type Lights = [f32; 19];
+pub use hoodtuber_rig::{AvatarUniforms, Lights, RigParams};
 
 /// Optional sink that shares the rendered GPU texture with another program (e.g. Syphon/Spout2).
 pub trait AvatarOutput: Send {
@@ -23,7 +23,6 @@ pub trait AvatarOutput: Send {
 }
 
 use anyhow::{ensure, Context, Result};
-use bytemuck::{Pod, Zeroable};
 use std::{
     collections::{hash_map::Entry, HashMap},
     fs,
@@ -31,85 +30,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-/// Pre-parsed rig parameters (Copy, stack-only — parsed once on model load).
-#[derive(Copy, Clone, Debug)]
-pub struct RigParams {
-    pub skin: [f32; 3],
-    pub left: [f32; 2],
-    pub right: [f32; 2],
-    pub mouth: [f32; 2],
-    pub neck: [f32; 2],
-    pub eye_width: f32,
-    pub mouth_width: f32,
-    pub curve: f32,
-    pub facial: f32,
-}
-
-impl RigParams {
-    /// Neutral landmarks stand in for a missing face: some shaders divide by
-    /// the widths even though nothing is drawn.
-    pub fn new(m: &Manifest) -> Self {
-        let face = m.face.as_ref();
-        Self {
-            skin: parse_hex(face.map_or("#ffd0ad", |f| &f.skin)),
-            left: face.map_or([490.0, 462.0], |f| f.eyes.left),
-            right: face.map_or([764.0, 462.0], |f| f.eyes.right),
-            mouth: face.map_or([627.0, 620.0], |f| f.mouth.at),
-            neck: m.neck,
-            eye_width: face.map_or(70.0, |f| f.eyes.width),
-            mouth_width: face.map_or(60.0, |f| f.mouth.width),
-            curve: face.map_or(0.0, |f| f.mouth.curve),
-            facial: if face.is_some() { 1.0 } else { 0.0 },
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct AvatarUniforms {
-    pub lights: [[f32; 4]; 6],
-    pub skin_lighting: [f32; 4],
-    pub motion0: [f32; 4],
-    pub motion1: [f32; 4],
-    pub taps_eye: [f32; 4],
-    pub eyes_lr: [f32; 4],
-    pub lip_neck: [f32; 4],
-    pub extra: [f32; 4],
-    pub secondary: [[f32; 4]; 2],
-}
-
-impl AvatarUniforms {
-    pub fn from_state(pose: Pose, rig: &RigParams, lights: &Lights) -> Self {
-        let mut l = [[0.0f32; 4]; 6];
-        for (i, slot) in l.iter_mut().enumerate() {
-            slot[0] = lights[i * 3];
-            slot[1] = lights[i * 3 + 1];
-            slot[2] = lights[i * 3 + 2];
-        }
-        Self {
-            lights: l,
-            skin_lighting: [rig.skin[0], rig.skin[1], rig.skin[2], lights[18]],
-            motion0: [pose.head, pose.nod, pose.eyes, pose.contact],
-            motion1: [pose.blink, pose.mouth, pose.hood, rig.facial],
-            taps_eye: [pose.taps[0], pose.taps[1], rig.eye_width, rig.mouth_width],
-            eyes_lr: [rig.left[0], rig.left[1], rig.right[0], rig.right[1]],
-            lip_neck: [rig.mouth[0], rig.mouth[1], rig.neck[0], rig.neck[1]],
-            secondary: [[0.; 4]; 2],
-            extra: [rig.curve, 0.0, 0.0, 0.0],
-        }
-    }
-}
-
-fn parse_hex(hex: &str) -> [f32; 3] {
-    if hex.len() == 7 && hex.starts_with('#') {
-        let r = u8::from_str_radix(&hex[1..3], 16).unwrap_or(255) as f32 / 255.0;
-        let g = u8::from_str_radix(&hex[3..5], 16).unwrap_or(208) as f32 / 255.0;
-        let b = u8::from_str_radix(&hex[5..7], 16).unwrap_or(173) as f32 / 255.0;
-        return [r, g, b];
-    }
-    [1.0, 0.816, 0.678]
-}
 
 type Texture = (wgpu::TextureView, [u32; 2]);
 
@@ -246,6 +166,18 @@ impl Scene {
     pub fn trigger(&mut self, i: usize) {
         self.graph.trigger(&self.manifest, i)
     }
+
+    /// Dispatch a model button to the animator or to its custom graph signal.
+    /// A queued key press may refer to a button absent after a model switch.
+    pub fn trigger_action(&mut self, animation: &mut AnimationEngine, index: usize) {
+        if let Some(button) = self.manifest.actions.get(index) {
+            match button.action {
+                Some(action) => animation.trigger(action),
+                None => self.trigger(index),
+            }
+        }
+    }
+
     /// Moves the package's springs, pulses and actions one frame ahead and returns
     /// what the shaders need. The window and the offline renderer both use this.
     pub fn advance(&mut self, pose: Pose, lights: &Lights, step: Step) -> AvatarUniforms {
@@ -398,6 +330,17 @@ pub struct Step {
     pub dt: f32,
     pub running: bool,
     pub auto_arms: bool,
+}
+
+impl Step {
+    /// Keep the graph's pause and manual-arm flags in sync with the pose generator.
+    pub fn new(dt: f32, settings: &AnimSettings) -> Self {
+        Self {
+            dt,
+            running: settings.running,
+            auto_arms: settings.auto(Channel::Arms),
+        }
+    }
 }
 
 pub const OUTPUT_SIZE: u32 = 1120;
@@ -596,45 +539,14 @@ impl AvatarGpuResources {
         }
     }
 
+    /// Reads the last frame, including its current output dimensions.
+    pub fn read_image(&self) -> Result<Image> {
+        self.gpu.read_image(&self.offscreen_tex)
+    }
+
     /// Reads the last rendered offscreen texture back to CPU memory as premultiplied RGBA bytes.
     pub fn read_pixels(&self) -> Result<Vec<u8>> {
-        let Gpu { device, queue } = &self.gpu;
-        let size = self.offscreen_tex.width();
-        let stride = (size * 4).next_multiple_of(256);
-        let buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("avatar_readback"),
-            size: u64::from(stride * size),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            self.offscreen_tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: None,
-                },
-            },
-            self.offscreen_tex.size(),
-        );
-        queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device.poll(wgpu::Maintain::Wait);
-        rx.recv()??;
-        let data = buf.slice(..).get_mapped_range();
-        let mut rgba = Vec::with_capacity(size as usize * size as usize * 4);
-        for row in data.chunks_exact(stride as usize) {
-            for c in row[..size as usize * 4].chunks_exact(4) {
-                rgba.extend([c[2], c[1], c[0], c[3]]);
-            }
-        }
-        Ok(rgba)
+        Ok(self.read_image()?.rgba)
     }
 
     /// Replaces the active character scene while keeping the GPU device and target texture alive.

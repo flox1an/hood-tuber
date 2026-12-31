@@ -1,0 +1,18 @@
+[package]
+name = "hoodtuber-ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+hoodtuber-core.workspace = true
+hoodtuber-engine.workspace = true
+hoodtuber-platform.workspace = true
+hoodtuber-rig.workspace = true
+hoodtuber-runtime.workspace = true
+rfd.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

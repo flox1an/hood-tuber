@@ -1,0 +1,15 @@
+[package]
+name = "hoodtuber-core"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "GPU-free HoodTuber state: data files, character library, lighting and settings"
+
+[dependencies]
+anyhow.workspace = true
+hoodtuber-rig.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync"] }

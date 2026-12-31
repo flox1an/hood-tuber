@@ -137,14 +137,15 @@ Run `cargo test --release -- --include-ignored` on a Metal-capable Mac to includ
 
 | Path | Purpose |
 | --- | --- |
-| `src/main.rs`, `src/cli.rs` | Start and shutdown, commands for agents and scripts |
-| `src/settings.rs`, `src/state.rs`, `src/data.rs` | Typed settings, shared state, files |
-| `src/library.rs` | Character library: seeding, scanning, PNG import |
-| `src/lighting.rs` | OBS transform math and 6-patch linear-light color extraction |
-| `src/services/` | OBS connection, microphone, live renderer, hotkeys, local control socket |
-| `src/engine/`, `src/shaders/` | Animation, spring simulation and GPU renderer |
-| `src/output/`, `src/platform/` | Syphon and Spout2, password store, autostart, keyboard activity |
-| `src/ui/` | Live, Setup and Studio |
+| `src/main.rs`, `src/cli/` | Desktop startup, shutdown, CLI and offline rendering |
+| `crates/hoodtuber-rig/` | Character format, animation, audio analysis, springs and signal graph; no GPU |
+| `crates/hoodtuber-engine/` | GPU renderer, shaders, image I/O and embeddable `AvatarPlayer` |
+| `crates/hoodtuber-core/` | Settings, shared state, character library and scene lighting |
+| `crates/hoodtuber-platform/` | OS credentials, autostart and keyboard activity |
+| `crates/hoodtuber-output/` | Native texture sharing via Syphon or Spout2 |
+| `crates/hoodtuber-obs/` | OBS WebSocket connection, microphone levels and scene tracking |
+| `crates/hoodtuber-runtime/` | Live rendering, microphone capture, hotkeys and local control socket |
+| `crates/hoodtuber-ui/` | Live, Setup and Studio |
 | `character/<id>/` | One character: artwork, `character.json`, shader, `icon.png` |
 | `assets/icon.png` | App icon |
 | `scripts/package.sh` | Builds and ad-hoc signs `HoodTuber.app` |
@@ -154,7 +155,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how these fit together.
 ## Testing
 
 ```sh
-cargo test
+cargo test --workspace --locked
 ```
 
 ## Hotkeys and mouth shapes

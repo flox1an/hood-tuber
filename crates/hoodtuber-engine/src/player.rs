@@ -7,7 +7,7 @@
 use crate::{
     animation::{AnimSettings, AnimationEngine, Expression, LiveAction, Pose},
     audio::{Analyzer, Gate},
-    channels::{Channel, TypingMode},
+    channels::TypingMode,
     gpu::Gpu,
     renderer::{AvatarGpuResources, Lights, Step},
 };
@@ -130,11 +130,9 @@ impl AvatarPlayer {
         let Some(idx) = self.resources.scene.manifest.find_action(name) else {
             return false;
         };
-        if let Some(action) = self.resources.scene.manifest.actions[idx].action {
-            self.animation.trigger(action);
-        } else {
-            self.resources.scene.trigger(idx);
-        }
+        self.resources
+            .scene
+            .trigger_action(&mut self.animation, idx);
         true
     }
 
@@ -144,14 +142,10 @@ impl AvatarPlayer {
     pub fn render_frame(&mut self, dt: f32) -> Pose {
         let mouth = self.gate.mouth(self.analyzer.db, self.gate_db);
         let mut pose = self.animation.step(dt, &self.settings, false, mouth);
-        if self.mouth_shapes && mouth > 0.0 && pose.mouth > 0.0 {
-            pose.form = self.analyzer.form * (pose.mouth * 4.0).min(1.0);
+        if self.mouth_shapes {
+            pose.apply_mouth_form(mouth, self.analyzer.form);
         }
-        let step = Step {
-            dt,
-            running: self.settings.running,
-            auto_arms: self.settings.auto(Channel::Arms),
-        };
+        let step = Step::new(dt, &self.settings);
         let uniforms = self.resources.scene.advance(pose, &self.lights, step);
         self.resources.render(&uniforms);
         pose

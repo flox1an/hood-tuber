@@ -1,27 +1,16 @@
-The first release with downloads: v0.1.0 was tagged, but its Windows and macOS packages were never built. This one contains everything planned for it.
+HoodTuber’s first release of 2027 adds two portraits, **Iris** and **Vega Blue**, and new reactions for **Peach** and **Ash**.
 
-## New
+## Characters
 
-- **Live, Setup and Studio**: The window has three views. **Live** is for streaming, **Setup** holds the settings, and **Studio** shows how a character is built.
-- **Multi-platform builds (macOS, Windows, Linux)**: Native GPU-accelerated releases for Apple Silicon macOS (`.dmg` & `.zip` with Syphon), Windows x86_64 (`.zip` with DirectX/Spout), and Linux x86_64 (`.deb` & `.tar.gz`).
-- **New characters — Peach & Ash**:
-  - **Peach**: Cross-legged pink-hoodie character with natural idle sway, rigid seated legs, static sneakers, and procedural floor shadow.
-  - **Ash**: Quiet, brooding emo hoodie character with extracted transparent floor shadow overlay, heavy-lidded eyes (`Heavy lids` slider), `Sigh` and `Slow nod` actions, two-bone rigid leg/shoe motion (`Legs & shoes` slider), and artifact-free mouth animation.
-- **Physics signal graph (`trail` & `pendulum` nodes)**: Real follow-through and swinging physics for hair, jewelry, and accessories with slider-coupled inertia and damping.
-- **Layered HD characters (`Mina` & `Starlight Layered`)**: Multi-layer rigging, HD facial plates, toggle actions, and live rig controls.
-- **Offline & GitHub Pages documentation**: Platform setup guides for macOS, Windows, and Linux, model gallery, and AI character creation manual (`hoodtuber guide`).
+- **Iris** is a watercolor portrait with fine, transparent hair edges and a soft fade at the hem. She can wink, nod, shake her head, blush, show heart eyes, listen, think, sleep and look at the camera.
+- **Vega Blue** has a pearl that orbits while she listens, a constellation that appears while she thinks and a moon that glows while she sleeps.
+- **Peach and Ash** now have Listening, Thinking and Sleeping actions. Watch for Peach’s heart-shaped pupils and jumping sheep.
 
-## Improved
+## For creators and developers
 
-- **Faster rendering**: Mina and Starlight Layered render about 40 % faster (time per frame on an Apple M4 at 1120 px: 0.82 → 0.46 ms and 0.80 → 0.50 ms); other layered characters gain less. Each layer gets a shader with only the code it uses. Colors can differ from before by at most 2 of 255.
-- **Lighter window**: The preview redraws about 30 times a second as intended, instead of more than 50.
-- **Smoother operation**: Characters load in the background, and the current one stays on screen until the new one is ready. Invalid values in the settings file are reset one by one.
-- **Editor & Live Control Deck**: Refreshed studio UI, model settings persistence, global hotkeys, and live hot-reload when editing or installing characters.
-- **CLI workflow**: Offline `validate`, `render` (including 2×/3× `outputScale`), `bench`, `install --replace`, `select`, `play`, and `snapshot`.
-
-## Fixed
-
-- The Windows version compiles again, including Spout output.
+- Try the new portraits with `examples/showcase-iris.json` and `examples/showcase-vega-blue.json`. For example, run `hoodtuber render character/iris examples/showcase-iris.json frames` from the source checkout.
+- Embed a character in a Rust app with `hoodtuber-engine` and `AvatarPlayer`, or use `hoodtuber-rig` for animation, signal graphs and audio analysis without a GPU.
+- Existing character packages and settings need no conversion. The CLI and live snapshots now use the same transparent PNG export.
 
 ## Good to know
 
